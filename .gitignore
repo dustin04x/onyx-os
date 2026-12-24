@@ -1,0 +1,16 @@
+# Build outputs and logs
+/build/
+*.log
+
+# Python
+/.venv/
+__pycache__/
+*.py[cod]
+/.pytest_cache/
+/.coverage
+/htmlcov/
+
+# Built Limine host tool (generated from third_party/limine/limine.c)
+/third_party/limine/limine
+/third_party/limine/limine.exe
+/third_party/limine/*.o
