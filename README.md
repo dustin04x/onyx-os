@@ -33,11 +33,11 @@ third_party/limine/*          ├─ xorriso hybrid BIOS/UEFI ISO + limine bios-
                               │  qemu-system-x86_64 (TCG, -no-reboot,
                               │  serial → build/logs/serial.log)
                               ▼
-              ┌─────────────────────────────────┐
+              ┌────────────────────────────────────────┐
               │ QEMU guest: BAREMETAL: ONYX kernel     │
-              │ higher-half x86-64, polled COM1 │
-              │ QEMU built-in GDB stub          │
-              └─────────────────────────────────┘
+              │ higher-half x86-64, polled COM1        │
+              │ QEMU built-in GDB stub                 │
+              └────────────────────────────────────────┘
                               ▲
                               │  TCP 127.0.0.1:1234, direct RSP
                               │  (no GDB subprocess; target.xml + g packet,
@@ -52,6 +52,12 @@ third_party/limine/*          ├─ xorriso hybrid BIOS/UEFI ISO + limine bios-
               └─────────────────────────────────┘
 ```
 
+## Debugger screenshot
+
+![BAREMETAL: ONYX live debugger — real QEMU capture](docs/screenshots/onyx-debugger.svg)
+
+Live capture from the running QEMU target (no mock data). Five Textual panels — disassembly, control-flow graph, registers, ELF symbols and memory — showing a real stop at kernel RIP `0xffffffff80000dcc` inside `workload_loop`. Captured headlessly with Textual Pilot against the live QEMU GDB stub.
+
 ### Directory layout
 
 ```text
@@ -59,7 +65,7 @@ Makefile                  # kernel build, ISO, QEMU run, tests, verification
 README.md                 # this file
 DEVELOPMENT.md            # plan, decisions, milestone status, verification log
 requirements.txt          # runtime Python deps (textual, capstone, pyelftools)
-requirements-dev.txt      # -r requirements.txt + pytest
+requirements-dev.txt      # -r requirements.txt + pytest + pytest-asyncio
 pytest.ini                # pythonpath=debugger, testpaths=debugger/tests
 kernel/                   # linker script, limine.conf, headers, C and GNU asm sources
 scripts/                  # make_iso.sh, run_serial.sh, verify.sh, debug helpers
@@ -166,6 +172,10 @@ make debug
 ```
 
 `make run-debug` + `make debugger` remain available for two-terminal use.
+
+### GDB stub security
+
+The QEMU GDB stub (`-gdb tcp:...`) is **unauthenticated**: anyone who can reach the TCP port can attach, inspect registers and memory, and control the target. The `run_debug.sh` and `run_qemu_debug.sh` wrappers therefore bind the stub to `127.0.0.1` (loopback only) by default. To intentionally allow a non-loopback bind, export `ONYX_ALLOW_REMOTE_GDB=1` first — this is unsafe outside a trusted, isolated network and is not recommended.
 
 If the GDB port is busy, choose another port with `GDB_PORT`:
 
@@ -323,7 +333,7 @@ Debugger boundaries:
   debugger).
 - **Stale QEMU left behind:** inspect with `pgrep -af qemu-system-x86_64`, then
   `kill <pid>`. Avoid `pkill -f qemu-system-x86_64`, which would kill unrelated
-  QEMU sessions on your machine. `make verify` refuses to finish if an BAREMETAL: ONYX
+  QEMU sessions on your machine. `make verify` refuses to finish if a BAREMETAL: ONYX
   QEMU is still running.
 - **Serial output / boot check fails:** inspect `build/logs/serial.log`.
   `run-serial` prints the log and fails if the expected marker is missing. The
