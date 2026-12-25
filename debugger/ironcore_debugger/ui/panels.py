@@ -1,0 +1,217 @@
+"""Textual panels used by the IRONCORE debugger."""
+
+from __future__ import annotations
+
+from rich.text import Text
+from textual.binding import Binding
+from textual.message import Message
+from textual.widgets import Input, Static
+
+from .format import format_address, format_memory, format_register, rich_style
+from ..view import DebuggerState, SymbolRow, UiSnapshot
+
+
+def _is_stale(snapshot: UiSnapshot) -> bool:
+    return snapshot.stale or snapshot.state is DebuggerState.RUNNING
+
+
+def _finish_panel(lines: list[Text], snapshot: UiSnapshot) -> Text:
+    """Join rendered lines; while running/stale, dim everything and say so."""
+    body = Text("\n").join(lines)
+    if _is_stale(snapshot):
+        banner = Text("STALE — last known target data\n", style=rich_style("stale"))
+        body = banner + body
+        body.stylize("dim")
+    return body
+
+
+def _no_data_message(snapshot: UiSnapshot, what: str) -> str:
+    if _is_stale(snapshot):
+        return f"STALE — no {what}"
+    return f"No {what} data"
+
+
+class HeaderPanel(Static):
+    def update_snapshot(self, snapshot: UiSnapshot) -> None:
+        stale = " STALE" if snapshot.stale else ""
+        text = f"IRONCORE  |  RSP  |  {snapshot.state.value}{stale}  |  {snapshot.status}"
+        self.update(Text(text, style=rich_style("status")))
+
+
+class StatusPanel(Static):
+    pass
+
+
+class DisassemblyPanel(Static):
+    def update_snapshot(self, snapshot: UiSnapshot) -> None:
+        if snapshot.state in (DebuggerState.DISCONNECTED, DebuggerState.CONNECTING):
+            self.update("No target data")
+            return
+        if snapshot.disasm is None:
+            self.update(_no_data_message(snapshot, "disassembly"))
+            return
+
+        lines = [Text(snapshot.disasm.title or "DISASSEMBLY", style=rich_style("symbol"))]
+        if snapshot.disasm.message:
+            lines.append(Text(snapshot.disasm.message, style=rich_style("error")))
+        for row in snapshot.disasm.lines:
+            marker = ">" if row.is_cursor else ("*" if row.is_current else " ")
+            bp = "B" if row.is_breakpoint else " "
+            style = "current-rip" if row.is_current else ("cursor" if row.is_cursor else "address")
+            line = Text(
+                f"{marker}{bp} {format_address(row.address)}  {row.text}",
+                style=rich_style(style),
+            )
+            lines.append(line)
+        self.update(_finish_panel(lines, snapshot))
+
+
+class CfgPanel(Static):
+    def update_snapshot(self, snapshot: UiSnapshot) -> None:
+        if snapshot.state in (DebuggerState.DISCONNECTED, DebuggerState.CONNECTING):
+            self.update("No target data")
+            return
+        if snapshot.cfg is None:
+            self.update(_no_data_message(snapshot, "CFG"))
+            return
+        if snapshot.cfg.message and not snapshot.cfg.blocks:
+            self.update(
+                Text(
+                    snapshot.cfg.message,
+                    style=rich_style("stale" if _is_stale(snapshot) else "error"),
+                )
+            )
+            return
+        title = snapshot.cfg.function_name or "CONTROL FLOW"
+        blocks: list[Text] = [Text(title, style=rich_style("symbol"))]
+        if snapshot.cfg.message:
+            blocks.append(Text(snapshot.cfg.message, style=rich_style("error")))
+        for block in snapshot.cfg.blocks:
+            style = "current-rip" if block.is_current else "address"
+            blocks.append(Text(block.title, style=rich_style(style)))
+            blocks.extend(Text(line) for line in block.lines)
+            for edge in block.edges:
+                blocks.append(Text(f"  {edge.label}: {edge.target_text}"))
+        self.update(_finish_panel(blocks, snapshot))
+
+
+class RegistersPanel(Static):
+    def update_snapshot(self, snapshot: UiSnapshot) -> None:
+        if snapshot.state in (DebuggerState.DISCONNECTED, DebuggerState.CONNECTING):
+            self.update("No target data")
+            return
+        if snapshot.registers_error:
+            self.update(
+                Text(
+                    snapshot.registers_error,
+                    style=rich_style("stale" if _is_stale(snapshot) else "error"),
+                )
+            )
+            return
+        if not snapshot.registers:
+            self.update(_no_data_message(snapshot, "registers"))
+            return
+        lines = [format_register(row.name, row.value) for row in snapshot.registers]
+        self.update(_finish_panel(lines, snapshot))
+
+
+class SymbolsPanel(Static):
+    """Real ELF function list; Up/Down choose a row, Enter jumps to it."""
+
+    can_focus = True
+    BINDINGS = [
+        Binding("up", "move_selection(-1)", "Up", show=False),
+        Binding("down", "move_selection(1)", "Down", show=False),
+        Binding("enter", "activate_selection", "View", show=False),
+    ]
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._symbols: tuple[SymbolRow, ...] = ()
+        self._selected = 0
+        self._snapshot: UiSnapshot | None = None
+
+    def update_snapshot(self, snapshot: UiSnapshot) -> None:
+        self._snapshot = snapshot
+        if snapshot.state in (DebuggerState.DISCONNECTED, DebuggerState.CONNECTING):
+            self._symbols = ()
+            self._selected = 0
+            self.update("No target data")
+            return
+        if not snapshot.symbols:
+            self._symbols = ()
+            self._selected = 0
+            self.update(_no_data_message(snapshot, "symbols"))
+            return
+        self._symbols = snapshot.symbols
+        if self._selected >= len(self._symbols):
+            self._selected = len(self._symbols) - 1
+        self._render_symbols()
+
+    def _render_symbols(self) -> None:
+        snapshot = self._snapshot
+        if snapshot is None or not self._symbols:
+            return
+        lines: list[Text] = []
+        for index, row in enumerate(self._symbols):
+            marker = ">" if index == self._selected else " "
+            style = "cursor" if index == self._selected else "symbol"
+            lines.append(
+                Text(
+                    f"{marker} {format_address(row.address)}  {row.name}",
+                    style=rich_style(style),
+                )
+            )
+        self.update(_finish_panel(lines, snapshot))
+
+    def action_move_selection(self, delta: int) -> None:
+        if not self._symbols:
+            return
+        self._selected = max(0, min(len(self._symbols) - 1, self._selected + delta))
+        self._render_symbols()
+
+    async def action_activate_selection(self) -> None:
+        if not self._symbols:
+            return
+        await self.app.controller.select_address(self._symbols[self._selected].address)
+
+
+class MemoryPanel(Static):
+    def update_snapshot(self, snapshot: UiSnapshot) -> None:
+        if snapshot.state in (DebuggerState.DISCONNECTED, DebuggerState.CONNECTING):
+            self.update("No target data")
+            return
+        memory = snapshot.memory
+        if memory is None:
+            self.update(_no_data_message(snapshot, "memory"))
+            return
+        if memory.error:
+            self.update(
+                Text(
+                    memory.error,
+                    style=rich_style("stale" if _is_stale(snapshot) else "error"),
+                )
+            )
+            return
+        if memory.data is None:
+            self.update("No memory data")
+            return
+        lines = [Text(f"{memory.source}  @  {format_address(memory.base)}", style=rich_style("symbol"))]
+        dump = format_memory(memory.base, memory.data)
+        lines.extend(Text(line) for line in dump.splitlines())
+        if memory.annotations:
+            for address, name in memory.annotations:
+                lines.append(Text(f"{format_address(address)}  -> {name}", style=rich_style("symbol")))
+        self.update(_finish_panel(lines, snapshot))
+
+
+class MemoryInput(Input):
+    """Memory address/symbol entry; Escape closes it without changing the target."""
+
+    class Cancelled(Message):
+        """Posted when the user presses Escape in the memory input."""
+
+    BINDINGS = [Binding("escape", "cancel", "Esc", show=False)]
+
+    def action_cancel(self) -> None:
+        self.post_message(self.Cancelled())

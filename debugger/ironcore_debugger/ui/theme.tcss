@@ -1,0 +1,66 @@
+Screen {
+    background: #000000;
+    color: #d4d4d4;
+}
+
+#header {
+    height: 1;
+    background: #101010;
+    color: #ffffff;
+}
+
+#status {
+    height: 1;
+    background: #171717;
+    color: #a0a0a0;
+}
+
+#wide-layout.wide {
+    height: 1fr;
+}
+
+#disassembly-column {
+    width: 55%;
+}
+
+#side-column {
+    width: 45%;
+}
+
+#wide-layout.narrow #disassembly-column,
+#wide-layout.narrow #side-column {
+    width: 100%;
+}
+
+#memory-input {
+    display: none;
+    height: 1;
+    border: none;
+    background: #101010;
+    color: #ffffff;
+}
+
+#disassembly, #cfg, #registers, #symbols, #memory {
+    border: solid #303030;
+    padding: 0 1;
+}
+
+#disassembly {
+    height: 1fr;
+}
+
+#cfg { height: 35%; }
+#registers { height: 20%; }
+#symbols { height: 25%; }
+#memory { height: 20%; }
+
+.status { color: #ffffff; }
+.address { color: #7aa2f7; }
+.mnemonic { color: #bb9af7; }
+.register-name { color: #7dcfff; }
+.register-value { color: #e0af68; }
+.symbol { color: #9ece6a; }
+.current-rip { color: #f7768e; text-style: bold; }
+.cursor { background: #263238; color: #ffffff; text-style: bold; }
+.error { color: #ff5555; text-style: bold; }
+.stale { color: #666666; }
