@@ -526,11 +526,11 @@ the real serial log.
 | Milestone | Status | Evidence |
 |---|---|---|
 | M0 Environment/plan | Complete | Tool versions verified; Limine staged and host tool built; venv imports checked; live RSP probe passed; this plan. |
-| M1 Build/ISO | Pending | — |
-| M2 Serial boot | Pending | — |
-| M3 Kernel architecture | Pending | — |
-| M4 RSP/target | Pending | — |
-| M5 Disassembly | Pending | — |
-| M6 Textual UI | Pending | — |
-| M7 CFG | Pending | — |
-| M8 Verification/docs | Pending | — |
+| M1 Build/ISO | Complete | `make iso` built x86-64 ELF + hybrid ISO (xorriso + `limine bios-install`); XORRISO listing and ELF segments checked; QEMU monitor showed `RIP=ffffffff80000002 HLT=1` inside `kernel_entry`. |
+| M2 Serial boot | Complete | `make clean && make iso && make run-serial` passes; `build/logs/serial.log` contains `IRONCORE 0.1 serial boot`, `Limine base revision supported: 6`, `Limine bootloader: Limine 12.12.0`, `IRONCORE serial boot OK`, and `workload started`. |
+| M3 Kernel architecture | Complete | `make selftest` PASS for `#UD` vector 6 (no error code) and `#GP` vector 13 (`error=0x1234`); both logs end `exception handler halted`. `nm -u build/kernel.elf` is empty; normal image has no `ud2`, SSE, or libgcc helpers; `test_function` and `workload_loop` symbols present. |
+| M4 RSP/target | Complete | 32 controller unit tests + transport/register/target unit tests pass; real-QEMU integration verifies XML `xi:include` decoding, `g` blob layout, live memory matching ELF bytes, breakpoint set/hit/remove, single-step, pause (raw `0x03`), detach/reconnect, and abrupt socket drop recovery. |
+| M5 Disassembly | Complete | Real-QEMU tests decode live `test_function` and `workload_loop` bytes with Capstone at RIP; ELF-backed byte checks; unaligned/mid-instruction and invalid-byte unit coverage. |
+| M6 Textual UI | Complete | 7 Textual Pilot unit tests cover panels, stale/running/disconnected states, cursor navigation, symbol Enter jump, memory input submit/Escape and key gating; live QEMU Pilot flow sets a breakpoint, continues, steps and verifies rendered dialog/header/registers/disassembly. |
+| M7 CFG | Complete | Unit tests cover diamonds, loops, multiple returns, call fallthrough, indirect jumps, external targets, mid-instruction targets, invalid bytes, missing sizes; live QEMU test verifies `test_function` T/F edges and `workload_loop` goto/call edges, with the highlighted block following RIP across steps. |
+| M8 Verification/docs | Complete | `sh scripts/verify.sh` PASS: clean build, ISO, serial boot, both selftests, 99 unit tests, 9 real-QEMU integration tests, tracked-file hygiene, no lingering IRONCORE QEMU. README updated to implemented commands and `--no-connect`. |
