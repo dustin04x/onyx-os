@@ -98,6 +98,19 @@ def test_parse_target_xml_allows_standard_predefined_entities() -> None:
     assert layout.names == ("rax",)
 
 
+def test_parse_target_xml_rejects_excessive_element_nesting() -> None:
+    depth = 2048
+    xml = (
+        "<target>"
+        + "<unknown>" * depth
+        + '<reg name="rax" bitsize="64"/>'
+        + "</unknown>" * depth
+        + "</target>"
+    )
+    with pytest.raises(RegisterError, match="element depth"):
+        parse_target_xml(xml)
+
+
 def test_parse_target_xml_rejects_missing_href_duplicate_include_and_bad_limits() -> None:
     no_href = b'<target xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include/></target>'
     with pytest.raises(RegisterError, match="no href"):

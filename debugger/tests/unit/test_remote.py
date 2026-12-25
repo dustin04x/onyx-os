@@ -283,6 +283,66 @@ async def test_oversized_packet_is_rejected_and_session_closed(
 
 
 @pytest.mark.asyncio
+async def test_request_rejects_oversized_outbound_packet_before_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(remote_module, "MAX_PACKET_BYTES", 8)
+    received = asyncio.Event()
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        data = await reader.read(64)
+        if data:
+            received.set()
+        writer.close()
+        await writer.wait_closed()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        remote = await RemoteSession.connect("127.0.0.1", port, timeout=1)
+        try:
+            with pytest.raises(ValueError, match="outbound RSP packet exceeds"):
+                await remote.request(b"12345")
+            assert not remote._closed
+            assert not received.is_set()
+        finally:
+            await remote.close()
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_packet_first_response_uses_one_total_timeout() -> None:
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await _read_packet(reader)
+        writer.write(b"$")
+        await writer.drain()
+        try:
+            for byte in encode_packet(b"OK")[1:]:
+                await asyncio.sleep(0.03)
+                writer.write(bytes([byte]))
+                await writer.drain()
+        except (ConnectionError, OSError):
+            pass
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        remote = await RemoteSession.connect("127.0.0.1", port, timeout=0.05)
+        with pytest.raises(RemoteError, match="timed out"):
+            await remote.request(b"qSupported")
+        assert remote._closed
+        await remote.close()
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
 async def test_interrupt_and_request_after_close_fail_cleanly() -> None:
     async def serve(reader, writer) -> None:
         await _read_packet(reader)

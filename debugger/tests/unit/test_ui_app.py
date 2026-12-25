@@ -232,6 +232,22 @@ async def test_memory_input_is_disabled_while_running() -> None:
 
 
 @pytest.mark.asyncio
+async def test_status_renders_target_markup_as_literal_text() -> None:
+    controller = FakeController()
+    controller.publish(
+        UiSnapshot(
+            state=DebuggerState.STOPPED,
+            status="[bold red]spoofed status[/]",
+        )
+    )
+    app = OnyxApp(controller, auto_connect=False)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        rendered = app.query_one("#status").render()
+        assert "[bold red]spoofed status[/]" in rendered.plain
+
+
+@pytest.mark.asyncio
 async def test_no_connect_starts_disconnected_until_reconnect_key() -> None:
     controller = FakeController()
     app = OnyxApp(controller, auto_connect=False)

@@ -65,6 +65,30 @@ class RemoteSession:
             raise RemoteError(f"RSP read failed: {exc}") from exc
         return data
 
+    async def _read_packet_body(self, packet: bytearray) -> bytes:
+        """Read and acknowledge a packet whose initial ``$`` is already read."""
+        while True:
+            byte = await self._read_byte()
+            if len(packet) + 1 > MAX_PACKET_BYTES:
+                raise RemoteError(
+                    f"RSP packet exceeds {MAX_PACKET_BYTES} byte limit"
+                )
+            packet.extend(byte)
+            if byte == b"#":
+                checksum = await self._read_byte() + await self._read_byte()
+                if len(packet) + len(checksum) > MAX_PACKET_BYTES:
+                    raise RemoteError(
+                        f"RSP packet exceeds {MAX_PACKET_BYTES} byte limit"
+                    )
+                packet.extend(checksum)
+                break
+        try:
+            payload = decode_packet(packet)
+        except RSPError as exc:
+            raise RemoteError(f"invalid RSP response: {exc}") from exc
+        await self._write(b"+")
+        return payload
+
     async def _read_packet(self) -> bytes:
         while True:
             first = await self._read_byte()
@@ -80,24 +104,7 @@ class RemoteSession:
             if first != b"$":
                 raise RemoteError(f"unexpected RSP stream byte: {first!r}")
 
-        packet = bytearray(b"$")
-        while True:
-            byte = await self._read_byte()
-            if len(packet) + 1 > MAX_PACKET_BYTES:
-                raise RemoteError(
-                    f"RSP packet exceeds {MAX_PACKET_BYTES} byte limit"
-                )
-            packet.extend(byte)
-            if byte == b"#":
-                packet.extend(await self._read_byte())
-                packet.extend(await self._read_byte())
-                break
-        try:
-            payload = decode_packet(packet)
-        except RSPError as exc:
-            raise RemoteError(f"invalid RSP response: {exc}") from exc
-        await self._write(b"+")
-        return payload
+        return await self._read_packet_body(bytearray(b"$"))
 
     async def _mark_closed(self) -> None:
         """Close the transport and remember that this session is unusable."""
@@ -126,38 +133,35 @@ class RemoteSession:
         payload = command.encode("ascii") if isinstance(command, str) else bytes(command)
         if not payload:
             raise ValueError("RSP command must not be empty")
+        if len(payload) + 4 > MAX_PACKET_BYTES:
+            raise ValueError(
+                f"outbound RSP packet exceeds {MAX_PACKET_BYTES} byte limit"
+            )
+        encoded = encode_packet(payload)
+        if len(encoded) > MAX_PACKET_BYTES:
+            raise ValueError(
+                f"outbound RSP packet exceeds {MAX_PACKET_BYTES} byte limit"
+            )
         effective_timeout = self.timeout if timeout is _DEFAULT_TIMEOUT else timeout
         async with self._request_lock:
             if self._closed:
                 raise RemoteError("RSP session is closed")
             try:
-                await self._write(encode_packet(payload))
+                await self._write(encoded)
                 ack = await self._read_byte() if effective_timeout is None else await asyncio.wait_for(self._read_byte(), effective_timeout)
                 if ack == b"-":
                     raise RemoteError("target sent negative acknowledgment")
                 if ack not in (b"+", b"$"):
                     raise RemoteError(f"unexpected RSP acknowledgment: {ack!r}")
                 if ack == b"$":
-                    # Packet arrived without an explicit ACK; finish framing and
-                    # validate it without losing the first byte.
-                    packet = bytearray(b"$")
-                    while True:
-                        byte = await self._read_byte() if effective_timeout is None else await asyncio.wait_for(self._read_byte(), effective_timeout)
-                        if len(packet) + 1 > MAX_PACKET_BYTES:
-                            raise RemoteError(
-                                f"RSP packet exceeds {MAX_PACKET_BYTES} byte limit"
-                            )
-                        packet.extend(byte)
-                        if byte == b"#":
-                            packet.extend(await self._read_byte() if effective_timeout is None else await asyncio.wait_for(self._read_byte(), effective_timeout))
-                            packet.extend(await self._read_byte() if effective_timeout is None else await asyncio.wait_for(self._read_byte(), effective_timeout))
-                            break
-                    try:
-                        response = decode_packet(packet)
-                    except RSPError as exc:
-                        raise RemoteError(f"invalid RSP response: {exc}") from exc
-                    await self._write(b"+")
-                    return response
+                    # Packet arrived without an explicit ACK; consume the
+                    # complete frame under one response deadline.
+                    if effective_timeout is None:
+                        return await self._read_packet_body(bytearray(b"$"))
+                    return await asyncio.wait_for(
+                        self._read_packet_body(bytearray(b"$")),
+                        effective_timeout,
+                    )
                 if effective_timeout is None:
                     return await self._read_packet()
                 return await asyncio.wait_for(self._read_packet(), effective_timeout)

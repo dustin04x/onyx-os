@@ -1,6 +1,6 @@
 # BAREMETAL: ONYX — AGENTS.md
 
-High-signal notes for agents working on this repo. `README.md` and `DEVELOPMENT.md` cover the full plan and usage; this file captures what an agent is most likely to get wrong.
+High-signal notes for agents working on this repo. `README.md` and `DEVELOPMENT.md` cover the implemented project and usage; this file captures what an agent is most likely to get wrong.
 
 ## Project shape
 
@@ -75,5 +75,5 @@ Makefile targets currently defined: `all`, `iso`, `run-serial`, `run-debug`, `de
 ## Authoritative sources
 
 - `DEVELOPMENT.md` — plan revision 2, milestone status, decisions, verification log.
-- `README.md` — build/run/debugger usage (some sections document planned M4–M7 behavior not yet implemented).
+- `README.md` — implemented build, run, debugger, and verification usage.
 - `scripts/verify.sh` — required Makefile target list and hygiene checks.

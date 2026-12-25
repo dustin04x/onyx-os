@@ -151,14 +151,17 @@ def parse_target_xml(
     include_loader: Callable[[str], bytes | str | None] | None = None,
     max_bytes: int = 1 << 20,
     max_depth: int = 16,
+    max_element_depth: int = 128,
 ) -> RegisterLayout:
     """Parse target XML and recursively inline xi:include resources.
 
     The optional loader must return the actual requested XML bytes; absent or
     unavailable includes are errors and never silently omitted.
     """
-    if max_bytes <= 0 or max_depth < 0:
-        raise ValueError("XML limits must be positive (max_depth may be zero)")
+    if max_bytes <= 0 or max_depth < 0 or max_element_depth <= 0:
+        raise ValueError(
+            "XML limits must be positive (max_depth may be zero)"
+        )
     if not isinstance(xml, (bytes, str)):
         raise RegisterError(
             "invalid target XML input: expected bytes or str, "
@@ -184,9 +187,14 @@ def parse_target_xml(
         except (ET.ParseError, ValueError) as exc:
             raise RegisterError(f"invalid target XML in {source}: {exc}") from exc
 
-        def walk(element: ET.Element) -> None:
+        def walk(element: ET.Element, element_depth: int) -> None:
             nonlocal offset
             for child in list(element):
+                child_depth = element_depth + 1
+                if child_depth > max_element_depth:
+                    raise RegisterError(
+                        f"target XML element depth exceeds {max_element_depth}"
+                    )
                 local = _local_name(child.tag)
                 if local == "include":
                     href = child.attrib.get("href")
@@ -217,9 +225,9 @@ def parse_target_xml(
                     names.add(name)
                     offset += spec.byte_size
                 else:
-                    walk(child)
+                    walk(child, child_depth)
 
-        walk(root)
+        walk(root, 0)
 
     try:
         visit(xml, "target.xml", 0)

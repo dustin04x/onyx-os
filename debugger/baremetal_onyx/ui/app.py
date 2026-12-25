@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
+from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
@@ -95,7 +96,7 @@ class OnyxApp(App[None]):
         status = self.query_one("#status", StatusPanel)
         suffix = "  STALE" if snapshot.stale else ""
         detail = sanitize_text(snapshot.error if snapshot.error is not None else snapshot.status)
-        status.update(f"{snapshot.state.value}{suffix}  |  {detail}")
+        status.update(Text(f"{snapshot.state.value}{suffix}  |  {detail}"))
 
         self.query_one("#disassembly", DisassemblyPanel).update_snapshot(snapshot)
         self.query_one("#cfg", CfgPanel).update_snapshot(snapshot)

@@ -49,7 +49,15 @@ case "/$SERIAL_LOG/" in
     */../*) die "refusing serial log path containing '..': $SERIAL_LOG" ;;
 esac
 
+BUILD_ROOT="$(pwd -P)/build"
+[ ! -L build ] || die "refusing symlinked build directory: build"
 mkdir -p "$(dirname "$SERIAL_LOG")"
+LOG_PARENT=$(CDPATH= cd -- "$(dirname "$SERIAL_LOG")" && pwd -P) || die "cannot resolve serial log directory: $(dirname "$SERIAL_LOG")"
+case "$LOG_PARENT/" in
+    "$BUILD_ROOT/"*) ;;
+    *) die "refusing unsafe serial log path outside build/: $SERIAL_LOG" ;;
+esac
+SERIAL_LOG="$LOG_PARENT/$(basename "$SERIAL_LOG")"
 rm -f "$SERIAL_LOG"
 
 qemu_pid=

@@ -43,7 +43,15 @@ if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
     exit 1
 fi
 
+BUILD_ROOT="$(pwd -P)/build"
+[ ! -L build ] || { echo "run_serial.sh: refusing symlinked build directory: build" >&2; exit 1; }
 mkdir -p "$(dirname "$LOG")"
+LOG_PARENT=$(CDPATH= cd -- "$(dirname "$LOG")" && pwd -P) || { echo "run_serial.sh: cannot resolve log directory: $(dirname "$LOG")" >&2; exit 1; }
+case "$LOG_PARENT/" in
+    "$BUILD_ROOT/"*) ;;
+    *) echo "run_serial.sh: refusing unsafe log path outside build/: $LOG" >&2; exit 1 ;;
+esac
+LOG="$LOG_PARENT/$(basename "$LOG")"
 rm -f "$LOG"
 
 # QEMU is run in the foreground under `timeout`: timeout terminates it after

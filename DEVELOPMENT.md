@@ -110,10 +110,9 @@ requirement. Shell examples in documentation must work in Fish; scripts are POSI
     removed only after confirming the x86-64 build still works. A provenance file
     records the Limine version and checksums.
 
-**Git identity:** no `git user.name`/`user.email` is configured on this machine.
-Unless the user supplies one, milestone commits will use a clearly disclosed
-repo-local identity (`BAREMETAL: ONYX Agent <onyx@localhost>`) so history is not
-misattributed to the user.
+**Git identity:** repository-local Git identity is configured as
+`BAREMETAL: ONYX Agent <onyx@localhost>`. This keeps project commits clearly
+identified without changing the user's global Git configuration.
 
 ---
 
@@ -180,7 +179,7 @@ debugger/
 - Live QEMU GDB-stub probe verified direct RSP: target XML, `g`, memory read, software
   breakpoints, single-step, Ctrl-C pause and detach are available.
 - This revised plan written.
-- **Remaining:** configure git identity assumption; begin M1.
+- **Remaining:** none; M0 environment and planning are complete.
 
 ### M1 — Build skeleton and bootable Limine ISO
 
@@ -533,5 +532,5 @@ the real serial log.
 | M5 Disassembly | Complete | Real-QEMU tests decode live `test_function` and `workload_loop` bytes with Capstone at RIP; ELF-backed byte checks; unaligned/mid-instruction and invalid-byte unit coverage. |
 | M6 Textual UI | Complete | 7 Textual Pilot unit tests cover panels, stale/running/disconnected states, cursor navigation, symbol Enter jump, memory input submit/Escape and key gating; live QEMU Pilot flow sets a breakpoint, continues, steps and verifies rendered dialog/header/registers/disassembly. |
 | M7 CFG | Complete | Unit tests cover diamonds, loops, multiple returns, call fallthrough, indirect jumps, external targets, mid-instruction targets, invalid bytes, missing sizes; live QEMU test verifies `test_function` T/F edges and `workload_loop` goto/call edges, with the highlighted block following RIP across steps. |
-| M8 Verification/docs | Complete | `sh scripts/verify.sh` PASS: clean build, ISO, serial boot, both selftests, 99 unit tests, 9 real-QEMU integration tests, tracked-file hygiene, no lingering BAREMETAL: ONYX QEMU. README updated to implemented commands and `--no-connect`. |
-| Post-M8 production audit | Complete | Fixed multi-function breakpoint overlay failure (controller), CFG block split after unconditional jump, RSP session reuse after protocol errors, terminal control-character leaks in header/register names, shell log-path traversal, XML entity handling, and continue/step state-machine race; added disasm/CFG/edge unit tests; 164 unit tests, 9 real-QEMU integration tests, stdlib trace line coverage 89.7% (all core modules ≥83%); `make verify` PASS. |
+| M8 Verification/docs | Complete | `sh scripts/verify.sh` PASS: clean build, ISO, serial boot, both selftests, 171 unit tests, 9 real-QEMU integration tests, tracked-file hygiene, no lingering BAREMETAL: ONYX QEMU. README updated to implemented commands and `--no-connect`. |
+| Post-M8 production audit | Complete | Fixed multi-function breakpoint overlays, CFG block splitting, RSP session reuse/deadline/size bounds, target-derived Rich markup, deep XML nesting, shell paths and GDB binding, Limine pre-build integrity ordering, and continue/step state race. Added regression coverage; 171 unit tests and 9 real-QEMU integrations pass. Missing-aware stdlib `trace` run: `.venv/bin/python -m trace --count --summary --missing --coverdir=/tmp/opencode/onyx-trace-final --ignore-dir="$PWD/.venv:/usr/local/lib/python3.14:/usr/lib/python3.14" --module pytest debugger/tests/unit`; weighted project coverage was calculated from the 12 `baremetal_onyx` files (`cfg`, `controller`, `disasm`, `registers`, `remote`, `rsp`, `symbols`, `target`, `ui.app`, `ui.format`, `ui.panels`, `view`), counting numeric prefixes as covered and `>>>>>>` as missed executable statements: 2689/2989 = 89.963% (90.0%), each module ≥83.22% (lowest: `disasm`). Test and third-party files are excluded from this package-only aggregate. `make verify` PASS. |

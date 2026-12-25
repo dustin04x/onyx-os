@@ -33,6 +33,7 @@ KERNEL_OBJS := $(patsubst kernel/src/%.S,$(OBJ_DIR)/%.o,$(KERNEL_ASM_SRCS)) \
 GDB_HOST ?= 127.0.0.1
 GDB_PORT ?= 1234
 PYTHON ?= .venv/bin/python
+export GDB_HOST GDB_PORT ISO
 
 SELFTEST_UD_DIR := $(BUILD_DIR)/selftest-ud
 SELFTEST_GP_DIR := $(BUILD_DIR)/selftest-gp
@@ -52,12 +53,9 @@ iso: $(ISO)
 run-serial: $(ISO)
 	sh scripts/run_serial.sh "$(ISO)" "$(LOG_DIR)/serial.log" "serial boot OK" 4
 
-# Foreground QEMU with a GDB stub; run `make debugger` in a second terminal.
+# Foreground QEMU with a loopback-only GDB stub by default; run `make debugger` separately.
 run-debug: $(ISO)
-	@mkdir -p $(LOG_DIR)
-	qemu-system-x86_64 -M q35 -m 128M -display none -monitor none -nic none \
-		-no-reboot -boot d -cdrom "$(ISO)" -accel tcg,thread=single \
-		-serial stdio -gdb "tcp:$(GDB_HOST):$(GDB_PORT)"
+	sh scripts/run_qemu_debug.sh
 
 debugger: $(KERNEL_ELF)
 	PYTHONPATH=debugger $(PYTHON) -m baremetal_onyx --kernel "$(KERNEL_ELF)" \
@@ -68,7 +66,8 @@ debug: $(ISO) $(KERNEL_ELF)
 	PYTHON="$(PYTHON)" sh scripts/run_debug.sh "$(ISO)" "$(KERNEL_ELF)" \
 		"$(GDB_HOST)" "$(GDB_PORT)"
 
-$(LIMINE_TOOL): $(LIMINE_DIR)/limine.c $(LIMINE_DIR)/limine-bios-hdd.h $(LIMINE_DIR)/Makefile
+$(LIMINE_TOOL): $(LIMINE_DIR)/limine.c $(LIMINE_DIR)/limine-bios-hdd.h $(LIMINE_DIR)/Makefile scripts/verify_limine.sh
+	sh scripts/verify_limine.sh "$(LIMINE_DIR)"
 	$(MAKE) -C $(LIMINE_DIR) limine
 
 $(OBJ_DIR)/%.o: kernel/src/%.S
@@ -83,7 +82,7 @@ $(KERNEL_ELF): $(KERNEL_OBJS) kernel/linker.ld
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(LDFLAGS) -o $@ $(KERNEL_OBJS)
 
-$(ISO): $(KERNEL_ELF) kernel/limine.conf scripts/make_iso.sh $(LIMINE_FILES) $(LIMINE_TOOL)
+$(ISO): $(KERNEL_ELF) kernel/limine.conf scripts/make_iso.sh scripts/verify_limine.sh $(LIMINE_FILES) $(LIMINE_TOOL)
 	BUILD_DIR="$(BUILD_DIR)" ISO="$(ISO)" KERNEL_ELF="$(KERNEL_ELF)" \
 		LIMINE_DIR="$(LIMINE_DIR)" sh scripts/make_iso.sh
 
@@ -101,7 +100,7 @@ $(SELFTEST_UD_DIR)/kernel.elf: $(SELFTEST_UD_OBJS) kernel/linker.ld
 	@mkdir -p $(SELFTEST_UD_DIR)
 	$(CC) $(SELFTEST_LDFLAGS) -Wl,-Map,$(SELFTEST_UD_DIR)/kernel.map -o $@ $(SELFTEST_UD_OBJS)
 
-$(SELFTEST_UD_DIR)/onyx.iso: $(SELFTEST_UD_DIR)/kernel.elf kernel/limine.conf scripts/make_iso.sh $(LIMINE_FILES) $(LIMINE_TOOL)
+$(SELFTEST_UD_DIR)/onyx.iso: $(SELFTEST_UD_DIR)/kernel.elf kernel/limine.conf scripts/make_iso.sh scripts/verify_limine.sh $(LIMINE_FILES) $(LIMINE_TOOL)
 	BUILD_DIR="$(SELFTEST_UD_DIR)" ISO="$@" KERNEL_ELF="$(SELFTEST_UD_DIR)/kernel.elf" \
 		LIMINE_DIR="$(LIMINE_DIR)" sh scripts/make_iso.sh
 
@@ -117,7 +116,7 @@ $(SELFTEST_GP_DIR)/kernel.elf: $(SELFTEST_GP_OBJS) kernel/linker.ld
 	@mkdir -p $(SELFTEST_GP_DIR)
 	$(CC) $(SELFTEST_LDFLAGS) -Wl,-Map,$(SELFTEST_GP_DIR)/kernel.map -o $@ $(SELFTEST_GP_OBJS)
 
-$(SELFTEST_GP_DIR)/onyx.iso: $(SELFTEST_GP_DIR)/kernel.elf kernel/limine.conf scripts/make_iso.sh $(LIMINE_FILES) $(LIMINE_TOOL)
+$(SELFTEST_GP_DIR)/onyx.iso: $(SELFTEST_GP_DIR)/kernel.elf kernel/limine.conf scripts/make_iso.sh scripts/verify_limine.sh $(LIMINE_FILES) $(LIMINE_TOOL)
 	BUILD_DIR="$(SELFTEST_GP_DIR)" ISO="$@" KERNEL_ELF="$(SELFTEST_GP_DIR)/kernel.elf" \
 		LIMINE_DIR="$(LIMINE_DIR)" sh scripts/make_iso.sh
 
