@@ -1,11 +1,11 @@
-/* IRONCORE kernel main: serial banner, Limine base revision check, GDT/IDT,
+/* BAREMETAL: ONYX kernel main: serial banner, Limine base revision check, GDT/IDT,
  * boot info summary, exception selftests or the infinite CPU workload. */
 #include <stdint.h>
 
 #include "bootinfo.h"
 #include "gdt.h"
 #include "idt.h"
-#include "ironcore.h"
+#include "onyx.h"
 #include "limine.h"
 #include "serial.h"
 #include "workload.h"
@@ -18,7 +18,7 @@ static volatile uint64_t limine_requests_start_marker[4] =
 
 __attribute__((used, section(".limine_requests")))
 static volatile uint64_t limine_base_revision[3] =
-    LIMINE_BASE_REVISION(IRONCORE_LIMINE_BASE_REVISION);
+    LIMINE_BASE_REVISION(ONYX_LIMINE_BASE_REVISION);
 
 __attribute__((used, section(".limine_requests_end")))
 static volatile uint64_t limine_requests_end_marker[2] =
@@ -27,14 +27,14 @@ static volatile uint64_t limine_requests_end_marker[2] =
 void kmain(void)
 {
     serial_init();
-    serial_write(IRONCORE_NAME " " IRONCORE_VERSION " serial boot\n");
+    serial_write(ONYX_NAME " version " ONYX_VERSION " serial boot\n");
 
     if (!LIMINE_BASE_REVISION_SUPPORTED(limine_base_revision)) {
         serial_write("ERROR: Limine base revision " "6" " not supported\n");
         serial_halt_forever();
     }
     serial_write("Limine base revision supported: ");
-    serial_write_dec(IRONCORE_LIMINE_BASE_REVISION);
+    serial_write_dec(ONYX_LIMINE_BASE_REVISION);
     serial_write("\n");
 
     gdt_init();
@@ -48,13 +48,13 @@ void kmain(void)
     bootinfo_collect(&info);
     bootinfo_print(&info);
 
-    serial_write(IRONCORE_NAME " serial boot OK\n");
+    serial_write(ONYX_NAME " serial boot OK\n");
 
-#ifdef IRONCORE_SELFTEST_UD
+#ifdef ONYX_SELFTEST_UD
     serial_write("selftest: executing ud2 (#UD, no hardware error code)\n");
     __asm__ volatile("ud2");
     serial_halt_forever();
-#elif defined(IRONCORE_SELFTEST_GP)
+#elif defined(ONYX_SELFTEST_GP)
     serial_write("selftest: loading invalid data segment selector 0x1234 (#GP)\n");
     __asm__ volatile("mov $0x1234, %%ax\n\tmov %%ax, %%ds" : : : "ax");
     serial_halt_forever();

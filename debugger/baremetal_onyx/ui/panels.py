@@ -1,4 +1,4 @@
-"""Textual panels used by the IRONCORE debugger."""
+"""Textual panels used by the BAREMETAL: ONYX debugger."""
 
 from __future__ import annotations
 
@@ -7,7 +7,13 @@ from textual.binding import Binding
 from textual.message import Message
 from textual.widgets import Input, Static
 
-from .format import format_address, format_memory, format_register, rich_style
+from .format import (
+    format_address,
+    format_memory,
+    format_register,
+    rich_style,
+    sanitize_text,
+)
 from ..view import DebuggerState, SymbolRow, UiSnapshot
 
 
@@ -34,7 +40,7 @@ def _no_data_message(snapshot: UiSnapshot, what: str) -> str:
 class HeaderPanel(Static):
     def update_snapshot(self, snapshot: UiSnapshot) -> None:
         stale = " STALE" if snapshot.stale else ""
-        text = f"IRONCORE  |  RSP  |  {snapshot.state.value}{stale}  |  {snapshot.status}"
+        text = f"BAREMETAL: ONYX  |  RSP  |  {snapshot.state.value}{stale}  |  {snapshot.status}"
         self.update(Text(text, style=rich_style("status")))
 
 
@@ -51,15 +57,17 @@ class DisassemblyPanel(Static):
             self.update(_no_data_message(snapshot, "disassembly"))
             return
 
-        lines = [Text(snapshot.disasm.title or "DISASSEMBLY", style=rich_style("symbol"))]
+        lines = [
+            Text(sanitize_text(snapshot.disasm.title or "DISASSEMBLY"), style=rich_style("symbol"))
+        ]
         if snapshot.disasm.message:
-            lines.append(Text(snapshot.disasm.message, style=rich_style("error")))
+            lines.append(Text(sanitize_text(snapshot.disasm.message), style=rich_style("error")))
         for row in snapshot.disasm.lines:
             marker = ">" if row.is_cursor else ("*" if row.is_current else " ")
             bp = "B" if row.is_breakpoint else " "
             style = "current-rip" if row.is_current else ("cursor" if row.is_cursor else "address")
             line = Text(
-                f"{marker}{bp} {format_address(row.address)}  {row.text}",
+                f"{marker}{bp} {format_address(row.address)}  {sanitize_text(row.text)}",
                 style=rich_style(style),
             )
             lines.append(line)
@@ -77,21 +85,25 @@ class CfgPanel(Static):
         if snapshot.cfg.message and not snapshot.cfg.blocks:
             self.update(
                 Text(
-                    snapshot.cfg.message,
+                    sanitize_text(snapshot.cfg.message),
                     style=rich_style("stale" if _is_stale(snapshot) else "error"),
                 )
             )
             return
-        title = snapshot.cfg.function_name or "CONTROL FLOW"
+        title = sanitize_text(snapshot.cfg.function_name or "CONTROL FLOW")
         blocks: list[Text] = [Text(title, style=rich_style("symbol"))]
         if snapshot.cfg.message:
-            blocks.append(Text(snapshot.cfg.message, style=rich_style("error")))
+            blocks.append(Text(sanitize_text(snapshot.cfg.message), style=rich_style("error")))
         for block in snapshot.cfg.blocks:
             style = "current-rip" if block.is_current else "address"
-            blocks.append(Text(block.title, style=rich_style(style)))
-            blocks.extend(Text(line) for line in block.lines)
+            blocks.append(Text(sanitize_text(block.title), style=rich_style(style)))
+            blocks.extend(Text(sanitize_text(line)) for line in block.lines)
             for edge in block.edges:
-                blocks.append(Text(f"  {edge.label}: {edge.target_text}"))
+                blocks.append(
+                    Text(
+                        f"  {sanitize_text(edge.label)}: {sanitize_text(edge.target_text)}"
+                    )
+                )
         self.update(_finish_panel(blocks, snapshot))
 
 
@@ -103,7 +115,7 @@ class RegistersPanel(Static):
         if snapshot.registers_error:
             self.update(
                 Text(
-                    snapshot.registers_error,
+                    sanitize_text(snapshot.registers_error),
                     style=rich_style("stale" if _is_stale(snapshot) else "error"),
                 )
             )
@@ -158,7 +170,7 @@ class SymbolsPanel(Static):
             style = "cursor" if index == self._selected else "symbol"
             lines.append(
                 Text(
-                    f"{marker} {format_address(row.address)}  {row.name}",
+                    f"{marker} {format_address(row.address)}  {sanitize_text(row.name)}",
                     style=rich_style(style),
                 )
             )
@@ -188,7 +200,7 @@ class MemoryPanel(Static):
         if memory.error:
             self.update(
                 Text(
-                    memory.error,
+                    sanitize_text(memory.error),
                     style=rich_style("stale" if _is_stale(snapshot) else "error"),
                 )
             )
@@ -196,12 +208,22 @@ class MemoryPanel(Static):
         if memory.data is None:
             self.update("No memory data")
             return
-        lines = [Text(f"{memory.source}  @  {format_address(memory.base)}", style=rich_style("symbol"))]
+        lines = [
+            Text(
+                f"{sanitize_text(memory.source)}  @  {format_address(memory.base)}",
+                style=rich_style("symbol"),
+            )
+        ]
         dump = format_memory(memory.base, memory.data)
         lines.extend(Text(line) for line in dump.splitlines())
         if memory.annotations:
             for address, name in memory.annotations:
-                lines.append(Text(f"{format_address(address)}  -> {name}", style=rich_style("symbol")))
+                lines.append(
+                    Text(
+                        f"{format_address(address)}  -> {sanitize_text(name)}",
+                        style=rich_style("symbol"),
+                    )
+                )
         self.update(_finish_panel(lines, snapshot))
 
 

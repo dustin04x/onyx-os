@@ -1,4 +1,4 @@
-"""Real QEMU process harness for IRONCORE integration tests.
+"""Real QEMU process harness for BAREMETAL: ONYX integration tests.
 
 Starts the actual ISO under QEMU with a GDB stub and a serial log file,
 waits for the kernel's serial marker, and always tears down the process
@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_ISO = REPO_ROOT / "build" / "ironcore.iso"
+DEFAULT_ISO = REPO_ROOT / "build" / "onyx.iso"
 DEFAULT_MARKER = "workload started"
 
 

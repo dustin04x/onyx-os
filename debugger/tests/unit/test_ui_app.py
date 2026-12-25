@@ -1,4 +1,4 @@
-"""Textual Pilot tests for the IRONCORE debugger UI."""
+"""Textual Pilot tests for the BAREMETAL: ONYX debugger UI."""
 
 from __future__ import annotations
 
@@ -6,8 +6,8 @@ from dataclasses import replace
 
 import pytest
 
-from ironcore_debugger.ui.app import IroncoreApp
-from ironcore_debugger.view import (
+from baremetal_onyx.ui.app import OnyxApp
+from baremetal_onyx.view import (
     ControllerProtocol,
     DebuggerState,
     DisasmLine,
@@ -93,7 +93,7 @@ def stopped_snapshot() -> UiSnapshot:
 async def test_wide_layout_and_stopped_snapshot() -> None:
     controller = FakeController()
     controller.publish(stopped_snapshot())
-    app = IroncoreApp(controller)
+    app = OnyxApp(controller)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         assert app.screen.query_one("#disassembly") is not None
@@ -107,7 +107,7 @@ async def test_wide_layout_and_stopped_snapshot() -> None:
 async def test_narrow_layout_switches_panels_and_keys_dispatch() -> None:
     controller = FakeController()
     controller.publish(stopped_snapshot())
-    app = IroncoreApp(controller)
+    app = OnyxApp(controller)
     async with app.run_test(size=(60, 20)) as pilot:
         await pilot.pause()
         await pilot.press("2")
@@ -125,7 +125,7 @@ async def test_narrow_layout_switches_panels_and_keys_dispatch() -> None:
 @pytest.mark.asyncio
 async def test_running_and_disconnected_clear_data() -> None:
     controller = FakeController()
-    app = IroncoreApp(controller)
+    app = OnyxApp(controller)
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
         controller.publish(UiSnapshot(state=DebuggerState.RUNNING, status="running", stale=True,
@@ -164,7 +164,7 @@ def navigable_snapshot() -> UiSnapshot:
 async def test_up_down_moves_disassembly_cursor_from_current_line() -> None:
     controller = FakeController()
     controller.publish(navigable_snapshot())
-    app = IroncoreApp(controller)
+    app = OnyxApp(controller)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         await pilot.press("down")
@@ -180,7 +180,7 @@ async def test_up_down_moves_disassembly_cursor_from_current_line() -> None:
 async def test_symbols_panel_enter_selects_highlighted_symbol() -> None:
     controller = FakeController()
     controller.publish(navigable_snapshot())
-    app = IroncoreApp(controller)
+    app = OnyxApp(controller)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         await pilot.press("4")
@@ -193,7 +193,7 @@ async def test_symbols_panel_enter_selects_highlighted_symbol() -> None:
 async def test_memory_input_submits_address_and_escape_cancels() -> None:
     controller = FakeController()
     controller.publish(navigable_snapshot())
-    app = IroncoreApp(controller)
+    app = OnyxApp(controller)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         await pilot.press("m")
@@ -219,7 +219,7 @@ async def test_memory_input_submits_address_and_escape_cancels() -> None:
 async def test_memory_input_is_disabled_while_running() -> None:
     controller = FakeController()
     controller.publish(UiSnapshot(state=DebuggerState.RUNNING, status="running", stale=True))
-    app = IroncoreApp(controller)
+    app = OnyxApp(controller)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         await pilot.press("m")
@@ -231,7 +231,7 @@ async def test_memory_input_is_disabled_while_running() -> None:
 @pytest.mark.asyncio
 async def test_no_connect_starts_disconnected_until_reconnect_key() -> None:
     controller = FakeController()
-    app = IroncoreApp(controller, auto_connect=False)
+    app = OnyxApp(controller, auto_connect=False)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         assert controller.calls == []
@@ -241,12 +241,12 @@ async def test_no_connect_starts_disconnected_until_reconnect_key() -> None:
 
 
 def test_cli_parser_accepts_no_connect() -> None:
-    from ironcore_debugger.__main__ import build_parser
+    from baremetal_onyx.__main__ import build_parser
 
     args = build_parser().parse_args(
         ["--kernel", "build/kernel.elf", "--host", "127.0.0.1", "--port", "1235",
          "--no-connect"]
     )
-    assert args.kernel == "build/kernel.elf"
+    assert str(args.kernel) == "build/kernel.elf"
     assert args.port == 1235
     assert args.no_connect is True

@@ -1,10 +1,10 @@
-# IRONCORE — AGENTS.md
+# BAREMETAL: ONYX — AGENTS.md
 
 High-signal notes for agents working on this repo. `README.md` and `DEVELOPMENT.md` cover the full plan and usage; this file captures what an agent is most likely to get wrong.
 
 ## Project shape
 
-- **IRONCORE** = a freestanding higher-half x86-64 kernel (C + GNU asm) booting under QEMU via Limine, plus a Linux host debugger (Python/Textual) that talks to QEMU's GDB stub over the raw GDB Remote Serial Protocol (RSP).
+- **BAREMETAL: ONYX** = a freestanding higher-half x86-64 kernel (C + GNU asm) booting under QEMU via Limine, plus a Linux host debugger (Python/Textual) that talks to QEMU's GDB stub over the raw GDB Remote Serial Protocol (RSP).
 - Not a web app. No NASM, no mkisofs, no GDB subprocess, no libc in the kernel.
 - Kernel entry: `0xffffffff80000000` (higher half). Limine base revision 6.
 - Debugger talks TCP `127.0.0.1:1234` by default; decodes `g` blob via target XML (no per-register `p`/`P`).
@@ -12,7 +12,7 @@ High-signal notes for agents working on this repo. `README.md` and `DEVELOPMENT.
 ## Exact commands (run from repo root)
 
 ```fish
-# Build kernel ELF + hybrid BIOS/UEFI ISO (build/kernel.elf, build/ironcore.iso)
+# Build kernel ELF + hybrid BIOS/UEFI ISO (build/kernel.elf, build/onyx.iso)
 make iso
 
 # Clean build outputs only (never .venv or third_party)
@@ -54,7 +54,7 @@ Makefile targets currently defined: `all`, `iso`, `run-serial`, `test`, `test-in
 
 ## QEMU / GDB-stub facts (verified live on QEMU 11.1.4)
 
-- Boot: `qemu-system-x86_64 -M q35 -m 128M -accel tcg,thread=single -no-reboot -boot d -cdrom build/ironcore.iso -serial file:<log> -gdb tcp:127.0.0.1:1234`
+- Boot: `qemu-system-x86_64 -M q35 -m 128M -accel tcg,thread=single -no-reboot -boot d -cdrom build/onyx.iso -serial file:<log> -gdb tcp:127.0.0.1:1234`
 - `run_serial.sh` expects QEMU exit 124 (timeout) or 137 (SIGKILL after `-k 1`) — anything else is a real failure. Timeout is normal because the kernel loops forever.
 - Direct RSP (no `gdb` binary): `?` → `T05`, `qSupported`, `target.xml` (+ `xi:include` recursive), `g` blob decoded by XML register order (rax at 0…r15 at 120, rip at 128, eflags 136). `Z0`/`z0` software breakpoints, `s` single-step, `c` continue, raw `0x03` interrupt → `T02`, `D` detach.
 - CPU stuck in real mode (CR0=0x10, EFER=0, CS≠higher-half) = Limine rejected the ELF and is not jumping to the kernel. Check request-section placement and ELF entry first.
@@ -68,7 +68,7 @@ Makefile targets currently defined: `all`, `iso`, `run-serial`, `test`, `test-in
 
 ## Git & commit hygiene
 
-- Repo-local identity (no global git user on this machine): `IRONCORE Agent <ironcore@localhost>`. Commit messages: `<type>: <description>` (feat/fix/refactor/docs/test/chore/perf/ci).
+- Repo-local identity (no global git user on this machine): `BAREMETAL: ONYX Agent <onyx@localhost>`. Commit messages: `<type>: <description>` (feat/fix/refactor/docs/test/chore/perf/ci).
 - `build/`, `.venv/`, `__pycache__/`, `*.log`, `*.py[cod]`, `.pytest_cache`, `htmlcov`, `.coverage`, `third_party/limine/limine(.exe)` are gitignored and must never be tracked.
 - `scripts/verify.sh` fails if any generated/cache artifact is tracked by git.
 

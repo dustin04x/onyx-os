@@ -1,4 +1,4 @@
-/* IRONCORE kernel ELF layout for Limine base revision 6.
+/* BAREMETAL: ONYX kernel ELF layout for Limine base revision 6.
  *
  * The executable is linked in the higher half. Limine loads the PT_LOAD
  * segments and honours the ELF entry point.

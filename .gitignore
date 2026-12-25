@@ -14,3 +14,10 @@ __pycache__/
 /third_party/limine/limine
 /third_party/limine/limine.exe
 /third_party/limine/*.o
+
+# Python packaging caches
+/dist/
+*.egg-info/
+*.egg-link
+.ruff_cache/
+.mypy_cache/

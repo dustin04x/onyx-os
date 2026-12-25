@@ -1,5 +1,5 @@
 #!/bin/sh
-# Boot an IRONCORE ISO under QEMU for a bounded time, capture COM1 output to a
+# Boot an BAREMETAL: ONYX ISO under QEMU for a bounded time, capture COM1 output to a
 # log, print it, and succeed only if the required marker appears.
 #
 # Usage: run_serial.sh <iso> <log> <required-marker> [timeout-seconds]
@@ -9,6 +9,27 @@ ISO=${1:?usage: run_serial.sh <iso> <log> <required-marker> [timeout-seconds]}
 LOG=${2:?usage: run_serial.sh <iso> <log> <required-marker> [timeout-seconds]}
 MARKER=${3:?usage: run_serial.sh <iso> <log> <required-marker> [timeout-seconds]}
 TIMEOUT=${4:-4}
+
+# Validate TIMEOUT is a positive decimal integer (blocks option injection into
+# `timeout` and the shell arithmetic test below).
+case "$TIMEOUT" in
+    ''|*[!0-9]*) echo "run_serial.sh: invalid timeout: $TIMEOUT (must be a positive integer)" >&2; exit 1 ;;
+esac
+if [ "$TIMEOUT" -lt 1 ]; then
+    echo "run_serial.sh: invalid timeout: $TIMEOUT (must be a positive integer)" >&2
+    exit 1
+fi
+
+# Keep the serial log inside build/ so rm -f cannot remove an arbitrary file.
+case "$LOG" in
+    build/*) ;;
+    *) echo "run_serial.sh: refusing to write log outside build/: $LOG" >&2; exit 1 ;;
+esac
+
+if [ -z "$MARKER" ]; then
+    echo "run_serial.sh: missing required marker" >&2
+    exit 1
+fi
 
 if [ ! -f "$ISO" ]; then
     echo "run_serial.sh: missing ISO: $ISO" >&2

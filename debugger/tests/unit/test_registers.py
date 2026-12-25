@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from ironcore_debugger.registers import (
+from baremetal_onyx.registers import (
     RegisterError,
     RegisterLayout,
     RegisterSet,

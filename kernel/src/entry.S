@@ -1,4 +1,4 @@
-/* IRONCORE kernel entry point.
+/* BAREMETAL: ONYX kernel entry point.
  *
  * Limine enters here on its own boot stack with interrupts in an unspecified
  * state. We clear .bss while still on the boot stack, switch to the kernel

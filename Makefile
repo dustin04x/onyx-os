@@ -4,7 +4,7 @@ BUILD_DIR := build
 LOG_DIR := $(BUILD_DIR)/logs
 OBJ_DIR := $(BUILD_DIR)/obj
 KERNEL_ELF := $(BUILD_DIR)/kernel.elf
-ISO := $(BUILD_DIR)/ironcore.iso
+ISO := $(BUILD_DIR)/onyx.iso
 LIMINE_DIR := third_party/limine
 LIMINE_TOOL := $(LIMINE_DIR)/limine
 
@@ -60,7 +60,7 @@ run-debug: $(ISO)
 		-serial stdio -gdb "tcp:$(GDB_HOST):$(GDB_PORT)"
 
 debugger: $(KERNEL_ELF)
-	PYTHONPATH=debugger $(PYTHON) -m ironcore_debugger --kernel "$(KERNEL_ELF)" \
+	PYTHONPATH=debugger $(PYTHON) -m baremetal_onyx --kernel "$(KERNEL_ELF)" \
 		--host "$(GDB_HOST)" --port "$(GDB_PORT)"
 
 # One-command wrapper: boot QEMU, run the TUI, clean up QEMU on exit.
@@ -88,20 +88,20 @@ $(ISO): $(KERNEL_ELF) kernel/limine.conf scripts/make_iso.sh $(LIMINE_FILES) $(L
 		LIMINE_DIR="$(LIMINE_DIR)" sh scripts/make_iso.sh
 
 # Exception selftest images live under their own directories and never touch
-# build/kernel.elf, build/ironcore.iso, or the normal object/map files.
+# build/kernel.elf, build/onyx.iso, or the normal object/map files.
 $(SELFTEST_UD_DIR)/obj/%.o: kernel/src/%.S
 	@mkdir -p $(dir $@)
 	$(CC) $(ASFLAGS) -MMD -MP -c $< -o $@
 
 $(SELFTEST_UD_DIR)/obj/%.o: kernel/src/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(KERNEL_INCLUDES) -DIRONCORE_SELFTEST_UD -MMD -MP -c $< -o $@
+	$(CC) $(CFLAGS) $(KERNEL_INCLUDES) -DONYX_SELFTEST_UD -MMD -MP -c $< -o $@
 
 $(SELFTEST_UD_DIR)/kernel.elf: $(SELFTEST_UD_OBJS) kernel/linker.ld
 	@mkdir -p $(SELFTEST_UD_DIR)
 	$(CC) $(SELFTEST_LDFLAGS) -Wl,-Map,$(SELFTEST_UD_DIR)/kernel.map -o $@ $(SELFTEST_UD_OBJS)
 
-$(SELFTEST_UD_DIR)/ironcore.iso: $(SELFTEST_UD_DIR)/kernel.elf kernel/limine.conf scripts/make_iso.sh $(LIMINE_FILES) $(LIMINE_TOOL)
+$(SELFTEST_UD_DIR)/onyx.iso: $(SELFTEST_UD_DIR)/kernel.elf kernel/limine.conf scripts/make_iso.sh $(LIMINE_FILES) $(LIMINE_TOOL)
 	BUILD_DIR="$(SELFTEST_UD_DIR)" ISO="$@" KERNEL_ELF="$(SELFTEST_UD_DIR)/kernel.elf" \
 		LIMINE_DIR="$(LIMINE_DIR)" sh scripts/make_iso.sh
 
@@ -111,21 +111,21 @@ $(SELFTEST_GP_DIR)/obj/%.o: kernel/src/%.S
 
 $(SELFTEST_GP_DIR)/obj/%.o: kernel/src/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(KERNEL_INCLUDES) -DIRONCORE_SELFTEST_GP -MMD -MP -c $< -o $@
+	$(CC) $(CFLAGS) $(KERNEL_INCLUDES) -DONYX_SELFTEST_GP -MMD -MP -c $< -o $@
 
 $(SELFTEST_GP_DIR)/kernel.elf: $(SELFTEST_GP_OBJS) kernel/linker.ld
 	@mkdir -p $(SELFTEST_GP_DIR)
 	$(CC) $(SELFTEST_LDFLAGS) -Wl,-Map,$(SELFTEST_GP_DIR)/kernel.map -o $@ $(SELFTEST_GP_OBJS)
 
-$(SELFTEST_GP_DIR)/ironcore.iso: $(SELFTEST_GP_DIR)/kernel.elf kernel/limine.conf scripts/make_iso.sh $(LIMINE_FILES) $(LIMINE_TOOL)
+$(SELFTEST_GP_DIR)/onyx.iso: $(SELFTEST_GP_DIR)/kernel.elf kernel/limine.conf scripts/make_iso.sh $(LIMINE_FILES) $(LIMINE_TOOL)
 	BUILD_DIR="$(SELFTEST_GP_DIR)" ISO="$@" KERNEL_ELF="$(SELFTEST_GP_DIR)/kernel.elf" \
 		LIMINE_DIR="$(LIMINE_DIR)" sh scripts/make_iso.sh
 
-selftest: $(SELFTEST_UD_DIR)/ironcore.iso $(SELFTEST_GP_DIR)/ironcore.iso
+selftest: $(SELFTEST_UD_DIR)/onyx.iso $(SELFTEST_GP_DIR)/onyx.iso
 	@mkdir -p $(LOG_DIR)
-	sh scripts/run_serial.sh "$(SELFTEST_UD_DIR)/ironcore.iso" "$(LOG_DIR)/selftest-ud.log" "EXCEPTION: vector=6" 4
+	sh scripts/run_serial.sh "$(SELFTEST_UD_DIR)/onyx.iso" "$(LOG_DIR)/selftest-ud.log" "EXCEPTION: vector=6" 4
 	grep -qF "exception handler halted" "$(LOG_DIR)/selftest-ud.log"
-	sh scripts/run_serial.sh "$(SELFTEST_GP_DIR)/ironcore.iso" "$(LOG_DIR)/selftest-gp.log" "EXCEPTION: vector=13" 4
+	sh scripts/run_serial.sh "$(SELFTEST_GP_DIR)/onyx.iso" "$(LOG_DIR)/selftest-gp.log" "EXCEPTION: vector=13" 4
 	grep -qF "exception handler halted" "$(LOG_DIR)/selftest-gp.log"
 	@echo "selftest PASS: #UD vector 6 and #GP vector 13 halted as expected"
 

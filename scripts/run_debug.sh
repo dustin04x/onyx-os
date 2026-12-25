@@ -1,9 +1,9 @@
 #!/bin/sh
-# Start the IRONCORE target under QEMU with a GDB stub, wait for the kernel
+# Start the BAREMETAL: ONYX target under QEMU with a GDB stub, wait for the kernel
 # workload marker, launch the debugger TUI, and always clean up QEMU on exit.
 set -eu
 
-ISO=${1:-build/ironcore.iso}
+ISO=${1:-build/onyx.iso}
 KERNEL_ELF=${2:-build/kernel.elf}
 HOST=${3:-127.0.0.1}
 PORT=${4:-1234}
@@ -19,6 +19,32 @@ die() {
 [ -f "$KERNEL_ELF" ] || die "missing kernel ELF: $KERNEL_ELF"
 command -v qemu-system-x86_64 >/dev/null 2>&1 || die "qemu-system-x86_64 not found"
 [ -x "$PYTHON" ] || die "Python interpreter not found: $PYTHON (create .venv first)"
+
+# Validate the GDB stub port is a decimal integer in 1..65535.
+case "$PORT" in
+    ''|*[!0-9]*) die "invalid GDB port: $PORT (must be an integer 1-65535)" ;;
+esac
+if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
+    die "invalid GDB port: $PORT (must be an integer 1-65535)"
+fi
+
+# The QEMU GDB stub is unauthenticated. Only bind to loopback unless the user
+# explicitly opts in with ONYX_ALLOW_REMOTE_GDB=1.
+case "$HOST" in
+    127.0.0.1|localhost|::1) ;;
+    *)
+        if [ "${ONYX_ALLOW_REMOTE_GDB:-0}" != "1" ]; then
+            die "refusing to bind GDB stub to non-loopback host '$HOST' (set ONYX_ALLOW_REMOTE_GDB=1 to allow)"
+        fi
+        ;;
+esac
+
+# Validate the serial log path stays inside the repository build directory so
+# rm -f below cannot remove an arbitrary file.
+case "$SERIAL_LOG" in
+    build/*) ;;
+    *) die "refusing to write serial log outside build/: $SERIAL_LOG" ;;
+esac
 
 mkdir -p "$(dirname "$SERIAL_LOG")"
 rm -f "$SERIAL_LOG"
@@ -66,4 +92,4 @@ if [ "$attempts" -ge 100 ]; then
     exit 1
 fi
 
-PYTHONPATH=debugger "$PYTHON" -m ironcore_debugger --kernel "$KERNEL_ELF" --host "$HOST" --port "$PORT"
+PYTHONPATH=debugger "$PYTHON" -m baremetal_onyx --kernel "$KERNEL_ELF" --host "$HOST" --port "$PORT"

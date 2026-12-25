@@ -70,3 +70,20 @@ def format_memory(base: int, data: bytes | None, error: str | None = None) -> st
         ascii_part = "".join(chr(byte) if 32 <= byte <= 126 else "." for byte in chunk)
         lines.append(f"{address}  {hex_part:<47}  |{ascii_part}|")
     return "\n".join(lines)
+
+
+def sanitize_text(text: str) -> str:
+    """Escape control characters so target text cannot emit terminal sequences.
+
+    C0 controls (ord < 32), DEL (127), and C1 controls (0x80-0x9F) become
+    visible ``\\xNN`` sequences. Newlines and tabs are escaped too so a
+    single status/message/error line always stays on one line.
+    """
+    out: list[str] = []
+    for ch in text:
+        code = ord(ch)
+        if code < 32 or code == 127 or 0x80 <= code <= 0x9F:
+            out.append(f"\\x{code:02x}")
+        else:
+            out.append(ch)
+    return "".join(out)

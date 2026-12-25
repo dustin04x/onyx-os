@@ -1,4 +1,4 @@
-"""Textual application for the IRONCORE debugger."""
+"""Textual application for the BAREMETAL: ONYX debugger."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Footer, Input
 
+from .format import sanitize_text
 from .panels import (
     CfgPanel,
     DisassemblyPanel,
@@ -23,9 +24,9 @@ from .panels import (
 from ..view import ControllerProtocol, DebuggerState, DisasmView, UiSnapshot
 
 
-class IroncoreApp(App[None]):
+class OnyxApp(App[None]):
     CSS_PATH = Path(__file__).with_name("theme.tcss")
-    TITLE = "IRONCORE Debugger"
+    TITLE = "BAREMETAL: ONYX"
     # Start with no focused widget so Up/Down move the disassembly cursor.
     AUTO_FOCUS = None
     BINDINGS = [
@@ -93,7 +94,7 @@ class IroncoreApp(App[None]):
         self.query_one("#header", HeaderPanel).update_snapshot(snapshot)
         status = self.query_one("#status", StatusPanel)
         suffix = "  STALE" if snapshot.stale else ""
-        detail = snapshot.error if snapshot.error is not None else snapshot.status
+        detail = sanitize_text(snapshot.error if snapshot.error is not None else snapshot.status)
         status.update(f"{snapshot.state.value}{suffix}  |  {detail}")
 
         self.query_one("#disassembly", DisassemblyPanel).update_snapshot(snapshot)

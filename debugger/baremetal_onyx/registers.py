@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -127,6 +126,18 @@ def _normalize_target_xml(raw: bytes) -> bytes:
     )
 
 
+def _reject_dtd(raw: bytes | str) -> None:
+    """Reject target XML entity declarations and likely external entity usage.
+
+    QEMU advertises a local GDB target DTD, so a DOCTYPE itself is compatible
+    and is not expanded by ElementTree. ENTITY declarations and references,
+    however, are rejected before parsing.
+    """
+    lowered = raw.lower() if isinstance(raw, bytes) else raw.lower().encode("utf-8")
+    if b"<!entity" in lowered or b"&" in lowered:
+        raise RegisterError("target XML contains forbidden ENTITY declaration or reference")
+
+
 def parse_target_xml(
     xml: bytes | str,
     *,
@@ -155,6 +166,7 @@ def parse_target_xml(
             raise RegisterError(f"target XML exceeds {max_bytes} byte limit")
         if depth > max_depth:
             raise RegisterError(f"target XML include depth exceeds {max_depth}")
+        _reject_dtd(raw)
         try:
             root = ET.fromstring(_normalize_target_xml(raw))
         except (ET.ParseError, ValueError) as exc:
@@ -238,12 +250,15 @@ async def fetch_register_layout(
     *,
     packet_size: int = 0x4000,
     max_bytes: int = 1 << 20,
+    max_depth: int = 16,
 ) -> RegisterLayout:
     """Fetch target.xml and XML includes through ``qXfer:features:read``."""
     if packet_size < 64:
         raise RegisterError("PacketSize is too small to fetch target XML")
     if max_bytes <= 0:
         raise ValueError("max_bytes must be positive")
+    if max_depth < 0:
+        raise ValueError("max_depth must be non-negative")
     chunk_size = max(1, min(packet_size - 40, 0x1000))
 
     async def fetch(path: str) -> bytes:
@@ -272,8 +287,10 @@ async def fetch_register_layout(
     fetched: dict[str, bytes] = {}
     total_size = len(root)
 
-    async def resolve(path: str, ancestry: tuple[str, ...]) -> None:
+    async def resolve(path: str, ancestry: tuple[str, ...], depth: int = 0) -> None:
         nonlocal total_size
+        if depth > max_depth:
+            raise RegisterError(f"target XML include depth exceeds {max_depth}")
         if path in ancestry:
             chain = " -> ".join((*ancestry, path))
             raise RegisterError(f"target XML include cycle: {chain}")
@@ -284,6 +301,7 @@ async def fetch_register_layout(
         if total_size > max_bytes:
             raise RegisterError(f"target XML exceeds {max_bytes} byte limit")
         fetched[path] = content
+        _reject_dtd(content)
         try:
             document = ET.fromstring(_normalize_target_xml(content))
         except ET.ParseError as exc:
@@ -294,11 +312,12 @@ async def fetch_register_layout(
             href = include.attrib.get("href")
             if not href:
                 raise RegisterError(f"target XML include in {path} has no href")
-            await resolve(href, (*ancestry, path))
+            await resolve(href, (*ancestry, path), depth + 1)
 
     try:
+        _reject_dtd(root)
         root_document = ET.fromstring(_normalize_target_xml(root))
-    except ET.ParseError as exc:
+    except (ET.ParseError, ValueError, UnicodeError) as exc:
         raise RegisterError(f"invalid target XML in target.xml: {exc}") from exc
     for include in root_document.iter():
         if _local_name(include.tag) != "include":

@@ -94,7 +94,15 @@ class Target:
             await target.refresh_registers()
             target.state = TargetState.STOPPED
             return target
-        except (RemoteError, RSPError, RegisterError, TargetError) as exc:
+        except (
+            RemoteError,
+            RSPError,
+            RegisterError,
+            TargetError,
+            RecursionError,
+            ValueError,
+            OverflowError,
+        ) as exc:
             await remote.close()
             if isinstance(exc, TargetError):
                 raise
@@ -197,6 +205,8 @@ class Target:
         del self._breakpoints[address]
 
     def _classify_stop(self, reply: StopReply) -> StopReply:
+        if self.state is TargetState.DETACHED:
+            return reply
         if reply.reason in ("exited", "terminated"):
             self.state = TargetState.EXITED
             return reply
@@ -223,7 +233,8 @@ class Target:
             self.stop_reply = parsed
             return parsed
         except (RemoteError, RSPError, TargetError) as exc:
-            self.state = TargetState.STOPPED
+            if self.state is not TargetState.DETACHED:
+                self.state = TargetState.STOPPED
             raise TargetError(f"target resume failed: {exc}") from exc
         finally:
             self._run_done.set()
@@ -231,13 +242,24 @@ class Target:
     async def _skip_breakpoint(self, address: int) -> StopReply:
         original = self._breakpoints[address]
         await self._request_ok(f"z0,{address:x},1".encode("ascii"))
+        self._breakpoints.pop(address, None)
+        primary_failed = True
         try:
             result = await self._wait_for_stop(b"s")
+            primary_failed = False
+            return result
         finally:
             if self.state is TargetState.STOPPED:
-                await self._request_ok(f"Z0,{address:x},1".encode("ascii"))
-                self._breakpoints[address] = original
-        return result
+                try:
+                    await self._request_ok(f"Z0,{address:x},1".encode("ascii"))
+                except TargetError:
+                    # The breakpoint is genuinely gone on the target; do not
+                    # keep a false cached original. Re-raise only the cleanup
+                    # failure when the original step/continue succeeded.
+                    if not primary_failed:
+                        raise
+                else:
+                    self._breakpoints[address] = original
 
     async def continue_(self) -> StopReply:
         """Continue until a real stop reply arrives; running wait is unbounded."""
@@ -257,6 +279,14 @@ class Target:
             return await self._skip_breakpoint(rip)
         return await self._wait_for_stop(b"s")
 
+    async def _wait_for_run_done(self) -> bool:
+        """Wait for the active resume request, bounded by the session timeout."""
+        try:
+            await asyncio.wait_for(self._run_done.wait(), timeout=self.remote.timeout)
+        except asyncio.TimeoutError:
+            return False
+        return True
+
     async def pause(self) -> StopReply | None:
         """Interrupt a running target and return the stop consumed by continue/step."""
         self._require_connected()
@@ -266,7 +296,11 @@ class Target:
             await self.remote.interrupt()
         except RemoteError as exc:
             raise TargetError(f"cannot interrupt target: {exc}") from exc
-        await self._run_done.wait()
+        if not await self._wait_for_run_done():
+            # Closing the transport wakes the pending continue request instead
+            # of leaving both the debugger and the controller task wedged.
+            await self.remote.close()
+            raise TargetError("timed out waiting for target to stop after interrupt")
         return self.stop_reply
 
     async def detach(self) -> None:
@@ -277,7 +311,7 @@ class Target:
             if self.state is TargetState.RUNNING:
                 try:
                     await self.remote.interrupt()
-                    await self._run_done.wait()
+                    await self._wait_for_run_done()
                 except RemoteError:
                     pass
             if self.state is TargetState.STOPPED:

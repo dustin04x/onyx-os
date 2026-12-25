@@ -1,6 +1,6 @@
 /* Verified Limine boot information and concise serial summary. */
-#ifndef IRONCORE_BOOTINFO_H
-#define IRONCORE_BOOTINFO_H
+#ifndef ONYX_BOOTINFO_H
+#define ONYX_BOOTINFO_H
 
 #include <stdint.h>
 

@@ -1,6 +1,6 @@
 /* Polled COM1 serial output. Interrupts stay disabled; the UART is polled. */
-#ifndef IRONCORE_SERIAL_H
-#define IRONCORE_SERIAL_H
+#ifndef ONYX_SERIAL_H
+#define ONYX_SERIAL_H
 
 #include <stdint.h>
 

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from ironcore_debugger.symbols import (
+from baremetal_onyx.symbols import (
     Symbol,
     SymbolRef,
     SymbolTable,

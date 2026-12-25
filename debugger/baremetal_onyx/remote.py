@@ -13,6 +13,7 @@ class RemoteError(ConnectionError):
 
 
 _DEFAULT_TIMEOUT = object()
+MAX_PACKET_BYTES = 1 << 20
 
 
 class RemoteSession:
@@ -41,13 +42,17 @@ class RemoteSession:
         timeout: float = 3.0,
     ) -> "RemoteSession":
         """Open a TCP connection, failing clearly when connect times out."""
+        if not isinstance(host, str) or not host:
+            raise RemoteError("invalid target host")
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            raise RemoteError(f"invalid target port: {port!r}")
         try:
             reader, writer = await asyncio.wait_for(
                 asyncio.open_connection(host, port), timeout=timeout
             )
         except asyncio.TimeoutError as exc:
             raise RemoteError(f"connection timed out connecting to {host}:{port}") from exc
-        except OSError as exc:
+        except (OSError, ValueError, OverflowError) as exc:
             raise RemoteError(f"cannot connect to {host}:{port}: {exc}") from exc
         return cls(reader, writer, timeout=timeout)
 
@@ -78,6 +83,10 @@ class RemoteSession:
         packet = bytearray(b"$")
         while True:
             byte = await self._read_byte()
+            if len(packet) + 1 > MAX_PACKET_BYTES:
+                raise RemoteError(
+                    f"RSP packet exceeds {MAX_PACKET_BYTES} byte limit"
+                )
             packet.extend(byte)
             if byte == b"#":
                 packet.extend(await self._read_byte())
@@ -127,6 +136,10 @@ class RemoteSession:
                     packet = bytearray(b"$")
                     while True:
                         byte = await self._read_byte() if effective_timeout is None else await asyncio.wait_for(self._read_byte(), effective_timeout)
+                        if len(packet) + 1 > MAX_PACKET_BYTES:
+                            raise RemoteError(
+                                f"RSP packet exceeds {MAX_PACKET_BYTES} byte limit"
+                            )
                         packet.extend(byte)
                         if byte == b"#":
                             packet.extend(await self._read_byte() if effective_timeout is None else await asyncio.wait_for(self._read_byte(), effective_timeout))

@@ -1,6 +1,6 @@
 /* Interrupt descriptor table, exception trap frame and dispatcher. */
-#ifndef IRONCORE_IDT_H
-#define IRONCORE_IDT_H
+#ifndef ONYX_IDT_H
+#define ONYX_IDT_H
 
 #include <stdint.h>
 

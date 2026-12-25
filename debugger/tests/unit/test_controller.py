@@ -12,18 +12,18 @@ import asyncio
 
 import pytest
 
-from ironcore_debugger import controller as controller_module
-from ironcore_debugger.controller import (
+from baremetal_onyx import controller as controller_module
+from baremetal_onyx.controller import (
     DISASM_FALLBACK_BYTES,
     MEMORY_READ_BYTES,
     Controller,
     _stop_status,
 )
-from ironcore_debugger.registers import RegisterLayout, RegisterSet, RegisterSpec
-from ironcore_debugger.rsp import StopReply
-from ironcore_debugger.symbols import Symbol, SymbolTable, SymbolTableError
-from ironcore_debugger.target import TargetError, TargetState
-from ironcore_debugger.view import DebuggerState, UiSnapshot
+from baremetal_onyx.registers import RegisterLayout, RegisterSet, RegisterSpec
+from baremetal_onyx.rsp import StopReply
+from baremetal_onyx.symbols import Symbol, SymbolTable, SymbolTableError
+from baremetal_onyx.target import TargetError, TargetState
+from baremetal_onyx.view import DebuggerState, UiSnapshot
 
 
 CODE_BASE = 0x1000

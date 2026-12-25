@@ -4,8 +4,8 @@ import asyncio
 
 import pytest
 
-from ironcore_debugger.remote import RemoteError, RemoteSession
-from ironcore_debugger.rsp import decode_packet, encode_packet
+from baremetal_onyx.remote import RemoteError, RemoteSession
+from baremetal_onyx.rsp import decode_packet, encode_packet
 
 
 async def _read_packet(reader: asyncio.StreamReader) -> bytes:

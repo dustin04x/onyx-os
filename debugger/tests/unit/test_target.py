@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import pytest
 
-from ironcore_debugger.registers import RegisterLayout, RegisterSet, RegisterSpec
-from ironcore_debugger.remote import RemoteError
-from ironcore_debugger.rsp import StopReply
-from ironcore_debugger.target import Target, TargetError, TargetState
+from baremetal_onyx.registers import RegisterLayout, RegisterSet, RegisterSpec
+from baremetal_onyx.remote import RemoteError
+from baremetal_onyx.rsp import StopReply
+from baremetal_onyx.target import Target, TargetError, TargetState
 
 
 TARGET_XML = b'<target><architecture>i386:x86-64</architecture><feature name="core"><reg name="rip" bitsize="64"/><reg name="rsp" bitsize="64"/></feature></target>'
@@ -71,7 +71,7 @@ async def test_connect_negotiates_capabilities_xml_and_registers(monkeypatch: py
         assert (host, port) == ("127.0.0.1", 1234)
         return remote
 
-    monkeypatch.setattr("ironcore_debugger.target.RemoteSession.connect", classmethod(connect))
+    monkeypatch.setattr("baremetal_onyx.target.RemoteSession.connect", classmethod(connect))
     target = await Target.connect("127.0.0.1", 1234)
 
     assert target.state is TargetState.STOPPED

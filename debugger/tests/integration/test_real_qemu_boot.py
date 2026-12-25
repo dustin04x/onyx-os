@@ -1,4 +1,4 @@
-"""Real-QEMU integration tests for the IRONCORE serial boot target."""
+"""Real-QEMU integration tests for the BAREMETAL: ONYX serial boot target."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from ironcore_debugger.symbols import SymbolTable
+from baremetal_onyx.symbols import SymbolTable
 from tests.integration.qemu_harness import QemuHarness
 
 
@@ -27,11 +27,11 @@ def booted_target():
 
 def test_real_iso_boots_and_reports_success(booted_target) -> None:
     serial = booted_target.serial_text()
-    assert "IRONCORE 0.1 serial boot" in serial
+    assert "BAREMETAL: ONYX version 1.0.0 serial boot" in serial
     assert "Limine base revision supported: 6" in serial
     assert "GDT loaded" in serial
     assert "IDT loaded" in serial
-    assert "IRONCORE serial boot OK" in serial
+    assert "BAREMETAL: ONYX serial boot OK" in serial
     assert "workload started" in serial
 
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from ironcore_debugger.rsp import (
+from baremetal_onyx.rsp import (
     RSPError,
     StopReply,
     checksum,

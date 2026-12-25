@@ -1,5 +1,5 @@
 #!/bin/sh
-# IRONCORE end-to-end verification.
+# BAREMETAL: ONYX end-to-end verification.
 #
 # Runs from anywhere: resolves the repository root from this script's path.
 # Intended to be invoked via `make verify` (wired by the lead in the Makefile).
@@ -7,14 +7,14 @@
 # Steps:
 #   1. preflight required Makefile targets
 #   2. make clean          (removes build/ only; never .venv or third_party)
-#   3. make iso            (and check build/ironcore.iso)
+#   3. make iso            (and check build/onyx.iso)
 #   4. make run-serial     (bounded QEMU serial boot check; check log)
 #   5. selftests           (`make selftest`, or `make run-selftest` if that is
 #                           the target name the Makefile provides)
 #   6. make test           (unit tests, no QEMU)
 #   7. make test-integration (real-QEMU live tests)
 #   8. tracked-file hygiene (no generated artifacts tracked by git)
-#   9. no lingering QEMU process using ironcore.iso (report/fail, never kill)
+#   9. no lingering QEMU process using onyx.iso (report/fail, never kill)
 #
 # It never counts a skipped/missing test target as success: required targets
 # must exist, and each `make` step must exit zero.
@@ -72,7 +72,7 @@ make clean
 
 step "build ISO (make iso)"
 make iso
-[ -f build/ironcore.iso ] || die "make iso succeeded but build/ironcore.iso is missing"
+[ -f build/onyx.iso ] || die "make iso succeeded but build/onyx.iso is missing"
 
 step "serial boot check (make run-serial)"
 make run-serial
@@ -105,22 +105,22 @@ if [ -n "$tracked_bad" ]; then
 fi
 echo "no generated artifacts or caches tracked"
 
-step "check for lingering QEMU processes using ironcore.iso"
-# Match only QEMU processes referencing the IRONCORE ISO; never kill anything.
-leftovers=$(ps -eo pid=,args= 2>/dev/null | grep -E '[q]emu-system-x86_64.*ironcore\.iso' || true)
+step "check for lingering QEMU processes using onyx.iso"
+# Match only QEMU processes referencing the BAREMETAL: ONYX ISO; never kill anything.
+leftovers=$(ps -eo pid=,args= 2>/dev/null | grep -E '[q]emu-system-x86_64.*onyx\.iso' || true)
 if [ -n "$leftovers" ]; then
     printf '%s\n' "$leftovers" >&2
-    die "QEMU process(es) still using an IRONCORE ISO; verify harness cleanup (not killing automatically)"
+    die "QEMU process(es) still using an BAREMETAL: ONYX ISO; verify harness cleanup (not killing automatically)"
 fi
 
 STEP=done
 printf '\n========================================\n'
-printf 'IRONCORE verification: PASS\n'
+printf 'BAREMETAL: ONYX verification: PASS\n'
 printf '  clean build + ISO:          OK\n'
 printf '  serial boot check:          OK\n'
 printf '  exception selftests:        OK (%s)\n' "$SELFTEST_TARGET"
 printf '  unit tests:                 OK\n'
 printf '  real-QEMU integration:      OK\n'
 printf '  tracked-file hygiene:       OK\n'
-printf '  no lingering IRONCORE QEMU: OK\n'
+printf '  no lingering BAREMETAL: ONYX QEMU: OK\n'
 printf '========================================\n'

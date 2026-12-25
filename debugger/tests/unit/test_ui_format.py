@@ -1,13 +1,13 @@
 """Unit tests for pure debugger UI formatting helpers."""
 
-from ironcore_debugger.ui.format import (
+from baremetal_onyx.ui.format import (
     format_address,
     format_hex_bytes,
     format_memory,
     format_register,
     format_state,
 )
-from ironcore_debugger.view import DebuggerState
+from baremetal_onyx.view import DebuggerState
 
 
 def test_format_address_is_fixed_width() -> None:

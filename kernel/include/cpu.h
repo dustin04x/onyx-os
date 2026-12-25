@@ -1,6 +1,6 @@
 /* Low-level CPU structures and descriptor-table load helpers. */
-#ifndef IRONCORE_CPU_H
-#define IRONCORE_CPU_H
+#ifndef ONYX_CPU_H
+#define ONYX_CPU_H
 
 #include <stdint.h>
 

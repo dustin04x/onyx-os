@@ -1,6 +1,6 @@
-# IRONCORE
+# BAREMETAL: ONYX
 
-IRONCORE is a small freestanding higher-half x86-64 kernel that boots under QEMU
+BAREMETAL: ONYX is a small freestanding higher-half x86-64 kernel that boots under QEMU
 via Limine, paired with a Linux host debugger that talks to QEMU's GDB stub
 directly over the GDB Remote Serial Protocol (RSP). The debugger has a compact,
 radare2-visual-style terminal interface (Textual) with live disassembly, a
@@ -28,13 +28,13 @@ build/kernel.elf ─────────────┐
 kernel/limine.conf            │  scripts/make_iso.sh:
 third_party/limine/*          ├─ xorriso hybrid BIOS/UEFI ISO + limine bios-install
                               ▼
-                    build/ironcore.iso
+                    build/onyx.iso
                               │
                               │  qemu-system-x86_64 (TCG, -no-reboot,
                               │  serial → build/logs/serial.log)
                               ▼
               ┌─────────────────────────────────┐
-              │ QEMU guest: IRONCORE kernel     │
+              │ QEMU guest: BAREMETAL: ONYX kernel     │
               │ higher-half x86-64, polled COM1 │
               │ QEMU built-in GDB stub          │
               └─────────────────────────────────┘
@@ -64,7 +64,7 @@ pytest.ini                # pythonpath=debugger, testpaths=debugger/tests
 kernel/                   # linker script, limine.conf, headers, C and GNU asm sources
 scripts/                  # make_iso.sh, run_serial.sh, verify.sh, debug helpers
 third_party/limine/       # pinned Limine v12.12.0 boot files + provenance/license
-debugger/ironcore_debugger/  # host Python package (RSP, target, symbols, disasm, cfg, controller, ui)
+debugger/baremetal_onyx/  # host Python package (RSP, target, symbols, disasm, cfg, controller, ui)
 debugger/tests/unit/         # pytest, no QEMU
 debugger/tests/integration/  # pytest with real QEMU (qemu_harness.py)
 docs/                     # additional project notes, if any
@@ -118,7 +118,7 @@ source .venv/bin/activate.fish
 ```
 
 Build the kernel ELF and hybrid BIOS/UEFI ISO (`build/kernel.elf`,
-`build/ironcore.iso`):
+`build/onyx.iso`):
 
 ```fish
 make iso
@@ -153,7 +153,7 @@ make debugger
 Or run the Python entry point directly:
 
 ```fish
-env PYTHONPATH=debugger ./.venv/bin/python -m ironcore_debugger --kernel build/kernel.elf --host 127.0.0.1 --port 1234
+env PYTHONPATH=debugger ./.venv/bin/python -m baremetal_onyx --kernel build/kernel.elf --host 127.0.0.1 --port 1234
 ```
 
 Add `--no-connect` to start disconnected and connect with F4/`r` later.
@@ -171,7 +171,7 @@ If the GDB port is busy, choose another port with `GDB_PORT`:
 
 ```fish
 env GDB_PORT=1235 make run-debug
-env PYTHONPATH=debugger ./.venv/bin/python -m ironcore_debugger --kernel build/kernel.elf --host 127.0.0.1 --port 1235
+env PYTHONPATH=debugger ./.venv/bin/python -m baremetal_onyx --kernel build/kernel.elf --host 127.0.0.1 --port 1235
 ```
 
 ## Debugger usage
@@ -267,7 +267,7 @@ root). It performs, and fails loudly on the first failure:
 1. Preflight check that the Makefile has the required targets (`clean`, `iso`,
    `run-serial`, `test`, `test-integration`, and `selftest` or `run-selftest`).
 2. `make clean` (removes only `build/`).
-3. `make iso` and checks `build/ironcore.iso` exists.
+3. `make iso` and checks `build/onyx.iso` exists.
 4. `make run-serial` and checks `build/logs/serial.log` exists.
 5. Exception selftests via the detected target.
 6. Unit tests via `make test`.
@@ -276,11 +276,11 @@ root). It performs, and fails loudly on the first failure:
    `__pycache__`, `.pytest_cache`, `htmlcov`, `.coverage`, `*.pyc`/`*.pyo`,
    `*.log`, or the built `third_party/limine/limine`) are tracked by git. It
    does not fail on legitimate untracked source files.
-9. Checks that no QEMU process using `ironcore.iso` is still running. It does
+9. Checks that no QEMU process using `onyx.iso` is still running. It does
    **not** kill processes automatically (to avoid touching unrelated QEMU
    instances); it reports them and fails.
 
-A missing dependency, failed test, skipped required target or leaked IRONCORE
+A missing dependency, failed test, skipped required target or leaked BAREMETAL: ONYX
 QEMU process means verification fails. The script prints a concise PASS summary
 only after every step succeeds.
 
@@ -323,7 +323,7 @@ Debugger boundaries:
   debugger).
 - **Stale QEMU left behind:** inspect with `pgrep -af qemu-system-x86_64`, then
   `kill <pid>`. Avoid `pkill -f qemu-system-x86_64`, which would kill unrelated
-  QEMU sessions on your machine. `make verify` refuses to finish if an IRONCORE
+  QEMU sessions on your machine. `make verify` refuses to finish if an BAREMETAL: ONYX
   QEMU is still running.
 - **Serial output / boot check fails:** inspect `build/logs/serial.log`.
   `run-serial` prints the log and fails if the expected marker is missing. The
@@ -331,7 +331,7 @@ Debugger boundaries:
   QEMU manually with serial on the terminal:
 
   ```fish
-  qemu-system-x86_64 -M q35 -m 128M -display none -monitor none -nic none -no-reboot -boot d -cdrom build/ironcore.iso -accel tcg,thread=single -serial stdio
+  qemu-system-x86_64 -M q35 -m 128M -display none -monitor none -nic none -no-reboot -boot d -cdrom build/onyx.iso -accel tcg,thread=single -serial stdio
   ```
 
   `run-serial` exiting via `timeout` (status 124) is expected — the kernel is
@@ -344,7 +344,7 @@ Debugger boundaries:
   `./.venv/bin/python -m pip install -r requirements-dev.txt`. Do not install
   into the system Python.
 - **Limine boot failure / no serial output:** confirm `make iso` rebuilt
-  `build/ironcore.iso` after kernel changes and that `third_party/limine/limine`
+  `build/onyx.iso` after kernel changes and that `third_party/limine/limine`
   built successfully. Check the QEMU console output using the manual invocation
   above. `make clean` then `make iso` forces a clean rebuild; `make clean` does
   not remove `.venv` or `third_party`.

@@ -1,4 +1,4 @@
-"""Real-QEMU integration tests for the IRONCORE debugger.
+"""Real-QEMU integration tests for the BAREMETAL: ONYX debugger.
 
 Every value asserted here is read from the live QEMU target or from the built
 kernel ELF. No target mocks are used.
@@ -14,12 +14,12 @@ from capstone import CS_ARCH_X86, CS_MODE_64, Cs
 from elftools.elf.elffile import ELFFile
 import pytest
 
-from ironcore_debugger.cfg import build_cfg_from_bytes
-from ironcore_debugger.controller import Controller
-from ironcore_debugger.symbols import SymbolTable
-from ironcore_debugger.target import Target, TargetState
-from ironcore_debugger.ui.app import IroncoreApp
-from ironcore_debugger.view import DebuggerState, UiSnapshot
+from baremetal_onyx.cfg import build_cfg_from_bytes
+from baremetal_onyx.controller import Controller
+from baremetal_onyx.symbols import SymbolTable
+from baremetal_onyx.target import Target, TargetState
+from baremetal_onyx.ui.app import OnyxApp
+from baremetal_onyx.view import DebuggerState, UiSnapshot
 from tests.integration.qemu_harness import QemuHarness
 
 
@@ -461,7 +461,7 @@ async def test_live_textual_pilot_breakpoint_continue_and_step(
     controller = Controller(
         str(KERNEL_ELF), booted_target.host, booted_target.port, timeout=5.0
     )
-    app = IroncoreApp(controller)
+    app = OnyxApp(controller)
     async with app.run_test(size=(140, 45)) as pilot:
         await wait_for(
             WaitForState(controller, DebuggerState.STOPPED), what="app auto-connect"

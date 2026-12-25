@@ -4,10 +4,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define IRONCORE_NO_LOOP_DIST \
+#define ONYX_NO_LOOP_DIST \
     __attribute__((optimize("no-tree-loop-distribute-patterns")))
 
-IRONCORE_NO_LOOP_DIST
+ONYX_NO_LOOP_DIST
 void *memcpy(void *dest, const void *src, size_t n)
 {
     unsigned char *d = (unsigned char *)dest;
@@ -18,7 +18,7 @@ void *memcpy(void *dest, const void *src, size_t n)
     return dest;
 }
 
-IRONCORE_NO_LOOP_DIST
+ONYX_NO_LOOP_DIST
 void *memset(void *dest, int value, size_t n)
 {
     unsigned char *d = (unsigned char *)dest;
@@ -29,7 +29,7 @@ void *memset(void *dest, int value, size_t n)
     return dest;
 }
 
-IRONCORE_NO_LOOP_DIST
+ONYX_NO_LOOP_DIST
 void *memmove(void *dest, const void *src, size_t n)
 {
     unsigned char *d = (unsigned char *)dest;
@@ -48,7 +48,7 @@ void *memmove(void *dest, const void *src, size_t n)
     return dest;
 }
 
-IRONCORE_NO_LOOP_DIST
+ONYX_NO_LOOP_DIST
 int memcmp(const void *lhs, const void *rhs, size_t n)
 {
     const unsigned char *a = (const unsigned char *)lhs;
