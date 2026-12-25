@@ -11,6 +11,10 @@ BUILD_DIR=${BUILD_DIR:-build}
 ISO=${ISO:-$BUILD_DIR/onyx.iso}
 KERNEL_ELF=${KERNEL_ELF:-$BUILD_DIR/kernel.elf}
 LIMINE_DIR=${LIMINE_DIR:-third_party/limine}
+# The staging directory is deleted with rm -rf; keep it a safe relative path.
+case "$BUILD_DIR" in
+    ''|/*|.|*..*) echo "make_iso.sh: unsafe BUILD_DIR: $BUILD_DIR" >&2; exit 1 ;;
+esac
 STAGE="$BUILD_DIR/isodir"
 
 for f in "$KERNEL_ELF" kernel/limine.conf \

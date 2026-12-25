@@ -45,6 +45,9 @@ case "$SERIAL_LOG" in
     build/*) ;;
     *) die "refusing to write serial log outside build/: $SERIAL_LOG" ;;
 esac
+case "/$SERIAL_LOG/" in
+    */../*) die "refusing serial log path containing '..': $SERIAL_LOG" ;;
+esac
 
 mkdir -p "$(dirname "$SERIAL_LOG")"
 rm -f "$SERIAL_LOG"
@@ -76,7 +79,7 @@ qemu_pid=$!
 
 attempts=0
 while [ "$attempts" -lt 100 ]; do
-    if [ -f "$SERIAL_LOG" ] && grep -qF "workload started" "$SERIAL_LOG"; then
+    if [ -f "$SERIAL_LOG" ] && grep -qF -- "workload started" "$SERIAL_LOG"; then
         break
     fi
     if ! kill -0 "$qemu_pid" 2>/dev/null; then

@@ -99,6 +99,8 @@ class FakeTarget:
 
         self.release = asyncio.Event()
         self.release.set()
+        self.step_release = asyncio.Event()
+        self.step_release.set()
         self.continue_reply = _reply("breakpoint", swbreak="")
         self.continue_new_rip: int | None = 0x1004
         self.continue_error: Exception | None = None
@@ -159,6 +161,7 @@ class FakeTarget:
         self.calls.append("step")
         if self.step_error is not None:
             raise self.step_error
+        await self.step_release.wait()
         return self._apply_stop(self.step_reply, self.step_new_rip)
 
     async def pause(self) -> None:
@@ -604,6 +607,66 @@ async def test_cfg_reports_unavailable_when_rip_has_no_symbol(
     assert "no function symbol contains RIP" in (snapshot.cfg.message or "")
     assert snapshot.disasm is not None
     assert snapshot.disasm.title == "0x1600"
+
+
+@pytest.mark.asyncio
+async def test_breakpoints_in_other_functions_do_not_break_disasm_or_cfg(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = FakeTarget()
+    controller, _, _ = connected_controller(monkeypatch, target)
+    await controller.connect()
+
+    # Breakpoints live in two different functions at the same time. Their
+    # original bytes must only overlay the bytes being decoded, not fail the
+    # disassembly or CFG views.
+    await controller.toggle_breakpoint(CODE_BASE)
+    await controller.toggle_breakpoint(EXTERNAL_CALLER)
+    assert set(target.breakpoints) == {CODE_BASE, EXTERNAL_CALLER}
+
+    snapshot = controller.snapshot
+    assert snapshot.state is DebuggerState.STOPPED
+    assert snapshot.disasm is not None
+    assert snapshot.disasm.message is None
+    assert snapshot.disasm.lines[0].address == CODE_BASE
+    assert snapshot.disasm.lines[0].text == "test edi, edi"
+    assert snapshot.disasm.lines[0].is_breakpoint is True
+
+    assert snapshot.cfg is not None
+    assert snapshot.cfg.complete is True
+    assert snapshot.cfg.message is None
+
+
+@pytest.mark.asyncio
+async def test_continue_during_in_flight_step_serializes_instead_of_racing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = FakeTarget()
+    target.step_release.clear()
+    controller, _, snapshots = connected_controller(monkeypatch, target)
+    await controller.connect()
+
+    step_task = asyncio.create_task(controller.step())
+    await asyncio.sleep(0)
+    assert target.calls.count("step") == 1
+    assert controller.snapshot.state is DebuggerState.STOPPED
+
+    continue_task = asyncio.create_task(controller.continue_())
+    await asyncio.sleep(0)
+    # The step holds the operation lock; continue must not issue a concurrent
+    # target request while the step is still waiting for its reply.
+    assert "continue" not in target.calls
+    assert controller.snapshot.state is DebuggerState.STOPPED
+
+    target.step_release.set()
+    await step_task
+    await continue_task
+    snapshot = await settle(controller)
+    assert target.calls.count("step") == 1
+    assert target.calls.count("continue") == 1
+    assert [call for call in target.calls if call == "continue"] == ["continue"]
+    assert not any(s.state is DebuggerState.ERROR for s in snapshots)
+    assert snapshot.state is DebuggerState.STOPPED
 
 
 @pytest.mark.asyncio

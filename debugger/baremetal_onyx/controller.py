@@ -148,25 +148,32 @@ class Controller:
     async def continue_(self) -> None:
         if self._snapshot.state is not DebuggerState.STOPPED:
             return
-        if self._run_task is not None and not self._run_task.done():
-            return
-        target = self._target
-        if target is None:
-            return
-        self._set_snapshot(
-            UiSnapshot(
-                state=DebuggerState.RUNNING,
-                status="running",
-                registers=self._snapshot.registers,
-                registers_error=self._snapshot.registers_error,
-                disasm=self._snapshot.disasm,
-                cfg=self._snapshot.cfg,
-                symbols=self._snapshot.symbols,
-                memory=self._snapshot.memory,
-                stale=True,
+        # Serialize the STOPPED -> RUNNING transition with step/breakpoint/
+        # disconnect work. Without the lock, a continue requested while a step
+        # is awaiting the target could start a second concurrent target
+        # request and corrupt the state machine.
+        async with self._op_lock:
+            if self._snapshot.state is not DebuggerState.STOPPED:
+                return
+            if self._run_task is not None and not self._run_task.done():
+                return
+            target = self._target
+            if target is None:
+                return
+            self._set_snapshot(
+                UiSnapshot(
+                    state=DebuggerState.RUNNING,
+                    status="running",
+                    registers=self._snapshot.registers,
+                    registers_error=self._snapshot.registers_error,
+                    disasm=self._snapshot.disasm,
+                    cfg=self._snapshot.cfg,
+                    symbols=self._snapshot.symbols,
+                    memory=self._snapshot.memory,
+                    stale=True,
+                )
             )
-        )
-        self._run_task = asyncio.create_task(self._run_continue(target))
+            self._run_task = asyncio.create_task(self._run_continue(target))
 
     async def pause(self) -> None:
         if self._snapshot.state is not DebuggerState.RUNNING:
@@ -482,6 +489,22 @@ def _stop_status(reply: StopReply | None, rip: int | None, *, initial: bool) -> 
     return f"{reason} at {where}"
 
 
+def _originals_in_range(
+    originals: dict[int, bytes], start: int, length: int
+) -> dict[int, bytes]:
+    """Keep only breakpoint originals that lie inside the decoded byte range.
+
+    A target can hold breakpoints in several functions at once; overlays for
+    addresses outside the bytes being decoded must not fail the view.
+    """
+    end = start + length
+    return {
+        address: value
+        for address, value in originals.items()
+        if start <= address < end
+    }
+
+
 async def _build_disasm_view(
     target: Target,
     symbols: SymbolTable,
@@ -499,7 +522,7 @@ async def _build_disasm_view(
             anchor.address,
             cursor,
             symbols,
-            originals=originals,
+            originals=_originals_in_range(originals, anchor.address, len(code)),
             breakpoints=breakpoints,
         )
     else:
@@ -509,7 +532,7 @@ async def _build_disasm_view(
             cursor,
             cursor,
             symbols,
-            originals=originals,
+            originals=_originals_in_range(originals, cursor, len(code)),
             breakpoints=breakpoints,
         )
     return _to_disasm_view(raw_view, cursor, rip)
@@ -554,7 +577,12 @@ async def _build_cfg_view(
         size = min(symbol.size, MAX_SYMBOL_DECODE_BYTES)
         code = await target.read_memory(symbol.address, size)
         raw_cfg = build_cfg_from_bytes(
-            code, symbol, originals=target.original_bytes, symbols=symbols
+            code,
+            symbol,
+            originals=_originals_in_range(
+                target.original_bytes, symbol.address, len(code)
+            ),
+            symbols=symbols,
         )
     except (TargetError, ValueError) as exc:
         return CfgView(

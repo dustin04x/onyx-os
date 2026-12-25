@@ -40,7 +40,10 @@ def _no_data_message(snapshot: UiSnapshot, what: str) -> str:
 class HeaderPanel(Static):
     def update_snapshot(self, snapshot: UiSnapshot) -> None:
         stale = " STALE" if snapshot.stale else ""
-        text = f"BAREMETAL: ONYX  |  RSP  |  {snapshot.state.value}{stale}  |  {snapshot.status}"
+        # status can include target-derived text (for example a rejected RSP
+        # reply); sanitize so it cannot emit terminal control sequences.
+        status = sanitize_text(snapshot.status)
+        text = f"BAREMETAL: ONYX  |  RSP  |  {snapshot.state.value}{stale}  |  {status}"
         self.update(Text(text, style=rich_style("status")))
 
 

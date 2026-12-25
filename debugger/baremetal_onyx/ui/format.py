@@ -42,7 +42,9 @@ def format_dump_address(address: int) -> str:
 
 def format_register(name: str, value: int) -> Text:
     text = Text()
-    text.append(name, style=rich_style("register-name"))
+    # Register names come from target XML; never let control characters reach
+    # the terminal.
+    text.append(sanitize_text(name), style=rich_style("register-name"))
     text.append("  ", style="dim")
     text.append(f"{value:08x}".lower(), style=rich_style("register-value"))
     return text

@@ -30,7 +30,9 @@ void kmain(void)
     serial_write(ONYX_NAME " version " ONYX_VERSION " serial boot\n");
 
     if (!LIMINE_BASE_REVISION_SUPPORTED(limine_base_revision)) {
-        serial_write("ERROR: Limine base revision " "6" " not supported\n");
+        serial_write("ERROR: Limine base revision ");
+        serial_write_dec(ONYX_LIMINE_BASE_REVISION);
+        serial_write(" not supported\n");
         serial_halt_forever();
     }
     serial_write("Limine base revision supported: ");

@@ -99,6 +99,13 @@ class RemoteSession:
         await self._write(b"+")
         return payload
 
+    async def _mark_closed(self) -> None:
+        """Close the transport and remember that this session is unusable."""
+        self._closed = True
+        self._writer.close()
+        with suppress(Exception):
+            await self._writer.wait_closed()
+
     async def _write(self, data: bytes) -> None:
         if self._closed:
             raise RemoteError("RSP session is closed")
@@ -157,26 +164,31 @@ class RemoteSession:
             except asyncio.TimeoutError as exc:
                 # A partially consumed frame cannot be safely resynchronized;
                 # fail closed instead of letting the next request misread it.
-                self._closed = True
-                self._writer.close()
-                with suppress(Exception):
-                    await self._writer.wait_closed()
+                await self._mark_closed()
                 raise RemoteError("RSP request timed out; session closed") from exc
+            except RemoteError:
+                # Any framing, checksum, NACK, or stream error leaves the
+                # session at an unknown packet boundary; close it so later
+                # requests cannot misread stale bytes as a fresh reply.
+                await self._mark_closed()
+                raise
             except (asyncio.IncompleteReadError, OSError) as exc:
+                await self._mark_closed()
                 raise RemoteError(f"RSP request failed: {exc}") from exc
 
     async def interrupt(self) -> None:
         """Send the unframed Ctrl-C interrupt without waiting for a stop reply."""
-        await self._write(b"\x03")
+        try:
+            await self._write(b"\x03")
+        except RemoteError:
+            await self._mark_closed()
+            raise
 
     async def close(self) -> None:
         """Close the TCP stream idempotently."""
         if self._closed:
             return
-        self._closed = True
-        self._writer.close()
-        with suppress(Exception):
-            await self._writer.wait_closed()
+        await self._mark_closed()
 
     async def __aenter__(self) -> "RemoteSession":
         return self

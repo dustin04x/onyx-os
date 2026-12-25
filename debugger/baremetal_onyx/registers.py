@@ -126,15 +126,22 @@ def _normalize_target_xml(raw: bytes) -> bytes:
     )
 
 
+_PREDEFINED_ENTITY = re.compile(rb"&(amp|lt|gt|quot|apos);")
+
+
 def _reject_dtd(raw: bytes | str) -> None:
-    """Reject target XML entity declarations and likely external entity usage.
+    """Reject target XML entity declarations and non-predefined references.
 
     QEMU advertises a local GDB target DTD, so a DOCTYPE itself is compatible
-    and is not expanded by ElementTree. ENTITY declarations and references,
-    however, are rejected before parsing.
+    and is not expanded by ElementTree. ENTITY declarations and custom entity
+    references, however, are rejected before parsing. The five standard XML
+    predefined entities are allowed so ordinary escaped text is not rejected.
     """
     lowered = raw.lower() if isinstance(raw, bytes) else raw.lower().encode("utf-8")
-    if b"<!entity" in lowered or b"&" in lowered:
+    if b"<!entity" in lowered:
+        raise RegisterError("target XML contains forbidden ENTITY declaration or reference")
+    remaining = _PREDEFINED_ENTITY.sub(b"", lowered)
+    if b"&" in remaining:
         raise RegisterError("target XML contains forbidden ENTITY declaration or reference")
 
 
@@ -152,6 +159,11 @@ def parse_target_xml(
     """
     if max_bytes <= 0 or max_depth < 0:
         raise ValueError("XML limits must be positive (max_depth may be zero)")
+    if not isinstance(xml, (bytes, str)):
+        raise RegisterError(
+            "invalid target XML input: expected bytes or str, "
+            f"got {type(xml).__name__}"
+        )
     total = 0
     specs: list[RegisterSpec] = []
     names: set[str] = set()

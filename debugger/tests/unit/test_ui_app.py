@@ -8,6 +8,9 @@ import pytest
 
 from baremetal_onyx.ui.app import OnyxApp
 from baremetal_onyx.view import (
+    CfgBlockView,
+    CfgEdgeView,
+    CfgView,
     ControllerProtocol,
     DebuggerState,
     DisasmLine,
@@ -240,13 +243,142 @@ async def test_no_connect_starts_disconnected_until_reconnect_key() -> None:
         assert controller.calls == ["reconnect"]
 
 
-def test_cli_parser_accepts_no_connect() -> None:
+@pytest.mark.asyncio
+async def test_panels_render_cfg_edges_memory_annotations_and_error_states() -> None:
+    controller = FakeController()
+    app = OnyxApp(controller)
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()
+        controller.publish(
+            UiSnapshot(
+                state=DebuggerState.STOPPED,
+                status="stopped",
+                registers=(),
+                registers_error="g packet failed",
+                disasm=DisasmView(
+                    lines=(),
+                    title="fn  0x10",
+                    message="requested address is misaligned",
+                    cursor_address=0x10,
+                    rip_address=0x10,
+                ),
+                cfg=CfgView(
+                    function_name="fn",
+                    function_address=0x10,
+                    blocks=(
+                        CfgBlockView(
+                            id=0,
+                            title="block 0  0x10-0x20",
+                            lines=("nop",),
+                            edges=(
+                                CfgEdgeView("T", "block 1", 1, "taken", "je"),
+                            ),
+                            is_current=True,
+                        ),
+                    ),
+                    message="note",
+                ),
+                memory=MemoryView(
+                    0x8000,
+                    "raw stack memory at RSP",
+                    data=b"\x00" * 16,
+                    annotations=((0x8000, "fn"),),
+                ),
+            )
+        )
+        await pilot.pause()
+        assert "misaligned" in app.query_one("#disassembly").render().plain
+        cfg_text = app.query_one("#cfg").render().plain
+        assert "block 0" in cfg_text and "T: block 1" in cfg_text
+        assert "g packet failed" in app.query_one("#registers").render().plain
+        memory_text = app.query_one("#memory").render().plain
+        assert "fn" in memory_text and "00008000" in memory_text
+
+        controller.publish(
+            UiSnapshot(
+                state=DebuggerState.STOPPED,
+                status="stopped",
+                cfg=CfgView(message="CFG unavailable", complete=False),
+                memory=MemoryView(
+                    0x8000,
+                    "memory",
+                    data=None,
+                    error="unreadable memory at 0x8000",
+                ),
+            )
+        )
+        await pilot.pause()
+        assert "CFG unavailable" in app.query_one("#cfg").render().plain
+        assert "unreadable memory at 0x8000" in app.query_one("#memory").render().plain
+
+
+@pytest.mark.asyncio
+async def test_symbols_panel_clamps_selection_when_symbol_list_shrinks() -> None:
+    controller = FakeController()
+    controller.publish(navigable_snapshot())
+    app = OnyxApp(controller)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        await pilot.press("4")
+        await pilot.press("down")
+        await pilot.press("down")
+        await pilot.press("enter")
+        assert controller.calls[-1] == "select:401020"
+        controller.publish(
+            replace(
+                navigable_snapshot(),
+                symbols=(SymbolRow("test_function", 0x401000, 3),),
+            )
+        )
+        await pilot.pause()
+        await pilot.press("enter")
+        assert controller.calls[-1] == "select:401000"
+
+
+@pytest.mark.asyncio
+async def test_header_sanitizes_target_derived_status_control_characters() -> None:
+    controller = FakeController()
+    app = OnyxApp(controller)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        controller.publish(
+            UiSnapshot(
+                state=DebuggerState.ERROR,
+                status="failed\x1b[2Jbad",
+                error="failed\x1b[2Jbad",
+            )
+        )
+        await pilot.pause()
+        header = app.screen.query_one("#header").render().plain
+        status = app.screen.query_one("#status").render().plain
+        assert "\x1b" not in header
+        assert "\x1b" not in status
+        assert "\\x1b" in header
+        assert "\\x1b" in status
+
+
+def test_cli_parser_accepts_no_connect(tmp_path) -> None:
     from baremetal_onyx.__main__ import build_parser
 
+    kernel = tmp_path / "kernel.elf"
+    kernel.write_bytes(b"\x7fELF")
     args = build_parser().parse_args(
-        ["--kernel", "build/kernel.elf", "--host", "127.0.0.1", "--port", "1235",
+        ["--kernel", str(kernel), "--host", "127.0.0.1", "--port", "1235",
          "--no-connect"]
     )
-    assert str(args.kernel) == "build/kernel.elf"
+    assert str(args.kernel) == str(kernel)
     assert args.port == 1235
     assert args.no_connect is True
+
+
+def test_cli_parser_rejects_missing_kernel_and_bad_port(tmp_path) -> None:
+    from baremetal_onyx.__main__ import build_parser
+
+    parser = build_parser()
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--kernel", str(tmp_path / "missing.elf")])
+    kernel = tmp_path / "kernel.elf"
+    kernel.write_bytes(b"\x7fELF")
+    for bad_port in ("0", "65536", "abc", "-1"):
+        with pytest.raises(SystemExit):
+            parser.parse_args(["--kernel", str(kernel), "--port", bad_port])

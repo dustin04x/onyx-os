@@ -87,7 +87,7 @@ Kernel/build tools on the host (Arch Linux package names in parentheses):
 Host Python:
 
 - Python 3.14 (tested with 3.14.10) in a project-local `.venv`, with pinned
-  dependencies from `requirements-dev.txt` (Textual 8.2.8, Capstone 5.0.7,
+  dependencies from `requirements-dev.txt` (Textual 8.2.8, Capstone 5.0.9,
   pyelftools 0.33, pytest 9.2.0).
 - Do **not** install these into the system Python. Always use `.venv/bin/python`
   or activate the venv.

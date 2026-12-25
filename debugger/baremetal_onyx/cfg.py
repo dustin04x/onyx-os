@@ -334,7 +334,9 @@ def build_cfg(
     }
 
     # Leaders: function entry, valid in-function direct branch targets,
-    # fallthrough after conditional branches, and code after terminators.
+    # fallthrough after conditional branches, and code after ANY terminator
+    # (including an unconditional jump: bytes after a jump are a separate,
+    # normally unreachable block and must not be merged into the jump block).
     leaders: set[int] = {instructions[0].address}
     for index, instruction in enumerate(instructions):
         next_address = (
@@ -353,6 +355,8 @@ def build_cfg(
             ):
                 leaders.add(target)
         elif instruction.kind is BranchKind.JMP:
+            if next_address is not None:
+                leaders.add(next_address)
             target = instruction.direct_target
             if (
                 target is not None

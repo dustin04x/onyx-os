@@ -1,7 +1,7 @@
 # BAREMETAL: ONYX — Development Plan and Status
 
 **Plan revision:** 2 (2026-12-24)
-**Status:** M0 complete, M1–M8 pending. No implementation files have been written yet.
+**Status:** M0–M8 complete. Post-M8 production-readiness audit complete (see status log).
 
 BAREMETAL: ONYX is a small freestanding x86-64 kernel that boots under QEMU via Limine, plus a
 separate Linux host debugger with a radare2-visual-style terminal interface. The debugger
@@ -176,7 +176,7 @@ debugger/
   GDB 18.1, git 2.56.1, Python 3.14.10. NASM and mkisofs are absent and not needed.
 - Limine v12.12.0 release extracted to `third_party/limine/`; host tool builds;
   `kernel/include/limine.h` copied from the matching protocol headers.
-- `.venv` created with Textual 8.2.8, Capstone 5.0.7, pyelftools 0.33, pytest 9.2.0.
+- `.venv` created with Textual 8.2.8, Capstone 5.0.9, pyelftools 0.33, pytest 9.2.0.
 - Live QEMU GDB-stub probe verified direct RSP: target XML, `g`, memory read, software
   breakpoints, single-step, Ctrl-C pause and detach are available.
 - This revised plan written.
@@ -534,3 +534,4 @@ the real serial log.
 | M6 Textual UI | Complete | 7 Textual Pilot unit tests cover panels, stale/running/disconnected states, cursor navigation, symbol Enter jump, memory input submit/Escape and key gating; live QEMU Pilot flow sets a breakpoint, continues, steps and verifies rendered dialog/header/registers/disassembly. |
 | M7 CFG | Complete | Unit tests cover diamonds, loops, multiple returns, call fallthrough, indirect jumps, external targets, mid-instruction targets, invalid bytes, missing sizes; live QEMU test verifies `test_function` T/F edges and `workload_loop` goto/call edges, with the highlighted block following RIP across steps. |
 | M8 Verification/docs | Complete | `sh scripts/verify.sh` PASS: clean build, ISO, serial boot, both selftests, 99 unit tests, 9 real-QEMU integration tests, tracked-file hygiene, no lingering BAREMETAL: ONYX QEMU. README updated to implemented commands and `--no-connect`. |
+| Post-M8 production audit | Complete | Fixed multi-function breakpoint overlay failure (controller), CFG block split after unconditional jump, RSP session reuse after protocol errors, terminal control-character leaks in header/register names, shell log-path traversal, XML entity handling, and continue/step state-machine race; added disasm/CFG/edge unit tests; 164 unit tests, 9 real-QEMU integration tests, stdlib trace line coverage 89.7% (all core modules ≥83%); `make verify` PASS. |

@@ -25,6 +25,9 @@ case "$LOG" in
     build/*) ;;
     *) echo "run_serial.sh: refusing to write log outside build/: $LOG" >&2; exit 1 ;;
 esac
+case "/$LOG/" in
+    */../*) echo "run_serial.sh: refusing log path containing '..': $LOG" >&2; exit 1 ;;
+esac
 
 if [ -z "$MARKER" ]; then
     echo "run_serial.sh: missing required marker" >&2
@@ -68,7 +71,7 @@ if [ ! -f "$LOG" ]; then
 fi
 cat "$LOG"
 
-if ! grep -qF "$MARKER" "$LOG"; then
+if ! grep -qF -- "$MARKER" "$LOG"; then
     echo "run_serial.sh: missing required marker: $MARKER" >&2
     exit 1
 fi

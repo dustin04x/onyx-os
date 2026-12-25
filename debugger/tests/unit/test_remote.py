@@ -4,6 +4,7 @@ import asyncio
 
 import pytest
 
+from baremetal_onyx import remote as remote_module
 from baremetal_onyx.remote import RemoteError, RemoteSession
 from baremetal_onyx.rsp import decode_packet, encode_packet
 
@@ -65,6 +66,33 @@ async def test_request_rejects_nack_without_blind_retries() -> None:
         with pytest.raises(RemoteError, match="negative acknowledgment"):
             await remote.request(b"qSupported")
         assert received == 1
+        # A NACK leaves the session at an unknown frame boundary; it must be
+        # closed instead of being reused.
+        with pytest.raises(RemoteError, match="closed"):
+            await remote.request(b"qSupported")
+        await remote.close()
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_malformed_response_closes_session_and_refuses_reuse() -> None:
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await _read_packet(reader)
+        writer.write(b"+$bad#00")
+        await writer.drain()
+        await asyncio.sleep(1)
+        writer.close()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        remote = await RemoteSession.connect("127.0.0.1", port, timeout=1)
+        with pytest.raises(RemoteError, match="invalid RSP response"):
+            await remote.request(b"?")
+        with pytest.raises(RemoteError, match="closed"):
+            await remote.request(b"?")
         await remote.close()
     finally:
         server.close()
@@ -132,6 +160,141 @@ async def test_disconnect_and_timeout_are_reported() -> None:
         remote = await RemoteSession.connect("127.0.0.1", port, timeout=1)
         with pytest.raises(RemoteError, match="timed out"):
             await remote.request(b"?", timeout=0.01)
+        with pytest.raises(RemoteError, match="closed"):
+            await remote.request(b"?")
+        await remote.close()
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_connect_validates_host_and_port() -> None:
+    with pytest.raises(RemoteError, match="invalid target host"):
+        await RemoteSession.connect("", 1234)
+    with pytest.raises(RemoteError, match="invalid target host"):
+        await RemoteSession.connect(123, 1234)  # type: ignore[arg-type]
+    for port in (0, 65536, True, "1234"):
+        with pytest.raises(RemoteError, match="invalid target port"):
+            await RemoteSession.connect("127.0.0.1", port)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_connect_refused_is_wrapped() -> None:
+    probe = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
+    port = probe.sockets[0].getsockname()[1]
+    probe.close()
+    await probe.wait_closed()
+    with pytest.raises(RemoteError, match="cannot connect"):
+        await RemoteSession.connect("127.0.0.1", port, timeout=0.5)
+
+
+@pytest.mark.asyncio
+async def test_packet_without_ack_and_leading_ack_bytes_are_accepted() -> None:
+    async def serve_no_ack(reader, writer) -> None:
+        await _read_packet(reader)
+        writer.write(encode_packet(b"direct"))
+        await writer.drain()
+        assert await reader.readexactly(1) == b"+"
+        writer.close()
+
+    server = await asyncio.start_server(serve_no_ack, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        remote = await RemoteSession.connect("127.0.0.1", port, timeout=1)
+        try:
+            assert await remote.request(b"?") == b"direct"
+        finally:
+            await remote.close()
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    async def serve_extra_ack(reader, writer) -> None:
+        await _read_packet(reader)
+        writer.write(b"++" + encode_packet(b"ok"))
+        await writer.drain()
+        assert await reader.readexactly(1) == b"+"
+        writer.close()
+
+    server = await asyncio.start_server(serve_extra_ack, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        remote = await RemoteSession.connect("127.0.0.1", port, timeout=1)
+        try:
+            assert await remote.request(b"?") == b"ok"
+        finally:
+            await remote.close()
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_unexpected_stream_byte_and_empty_command_are_rejected() -> None:
+    async def serve(reader, writer) -> None:
+        await _read_packet(reader)
+        writer.write(b"+X")
+        await writer.drain()
+        await asyncio.sleep(1)
+        writer.close()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        remote = await RemoteSession.connect("127.0.0.1", port, timeout=1)
+        with pytest.raises(ValueError, match="must not be empty"):
+            await remote.request(b"")
+        with pytest.raises(RemoteError, match="unexpected RSP stream byte"):
+            await remote.request(b"?")
+        with pytest.raises(RemoteError, match="closed"):
+            await remote.request(b"?")
+        await remote.close()
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_oversized_packet_is_rejected_and_session_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(remote_module, "MAX_PACKET_BYTES", 8)
+
+    async def serve(reader, writer) -> None:
+        await _read_packet(reader)
+        writer.write(b"+$" + b"a" * 32)
+        await writer.drain()
+        await asyncio.sleep(1)
+        writer.close()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        remote = await RemoteSession.connect("127.0.0.1", port, timeout=1)
+        with pytest.raises(RemoteError, match="exceeds"):
+            await remote.request(b"?")
+        with pytest.raises(RemoteError, match="closed"):
+            await remote.request(b"?")
+        await remote.close()
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_interrupt_and_request_after_close_fail_cleanly() -> None:
+    async def serve(reader, writer) -> None:
+        await _read_packet(reader)
+        writer.close()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        remote = await RemoteSession.connect("127.0.0.1", port, timeout=1)
+        await remote.close()
+        with pytest.raises(RemoteError, match="closed"):
+            await remote.interrupt()
         with pytest.raises(RemoteError, match="closed"):
             await remote.request(b"?")
         await remote.close()

@@ -23,13 +23,13 @@ make clean
 make run-serial
 
 # Unit tests (no QEMU). Uses .venv/bin/python per pytest.ini / requirements-dev.txt
-./venv/bin/python -m pytest debugger/tests/unit
+./.venv/bin/python -m pytest debugger/tests/unit
 
 # End-to-end verification (requires Makefile targets test/test-integration/selftest)
 sh scripts/verify.sh
 ```
 
-Makefile targets currently defined: `all`, `iso`, `run-serial`, `test`, `test-integration`, `clean`. Targets `debugger`, `debug`, `selftest`/`run-selftest`, `verify` are planned per `DEVELOPMENT.md` and `scripts/verify.sh` — if you see "No rule to make target", the lead still needs to wire them.
+Makefile targets currently defined: `all`, `iso`, `run-serial`, `run-debug`, `debugger`, `debug`, `selftest`, `run-selftest`, `test`, `test-integration`, `verify`, `clean`.
 
 ## Shell & dependency gotchas
 

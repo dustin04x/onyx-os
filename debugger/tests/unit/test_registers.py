@@ -77,6 +77,39 @@ def test_parse_target_xml_enforces_total_size_limit() -> None:
         parse_target_xml(BASE_XML, include_loader=lambda _: CORE_XML, max_bytes=8)
 
 
+def test_parse_target_xml_rejects_entity_declarations_and_custom_entities() -> None:
+    doctype = (
+        b'<!DOCTYPE target [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>'
+        b'<target><feature><reg name="rax" bitsize="64"/></feature></target>'
+    )
+    with pytest.raises(RegisterError, match="ENTITY"):
+        parse_target_xml(doctype)
+    custom = b'<target><feature name="&xxe;"><reg name="rax" bitsize="64"/></feature></target>'
+    with pytest.raises(RegisterError, match="ENTITY"):
+        parse_target_xml(custom)
+
+
+def test_parse_target_xml_allows_standard_predefined_entities() -> None:
+    xml = (
+        b'<target><feature name="A &amp; B &lt;x&gt; &quot;q&quot; &apos;a&apos;">'
+        b'<reg name="rax" bitsize="64"/></feature></target>'
+    )
+    layout = parse_target_xml(xml)
+    assert layout.names == ("rax",)
+
+
+def test_parse_target_xml_rejects_missing_href_duplicate_include_and_bad_limits() -> None:
+    no_href = b'<target xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include/></target>'
+    with pytest.raises(RegisterError, match="no href"):
+        parse_target_xml(no_href)
+    with pytest.raises(RegisterError, match="include depth"):
+        parse_target_xml(BASE_XML, include_loader=lambda _: CORE_XML, max_depth=0)
+    with pytest.raises(ValueError, match="limits"):
+        parse_target_xml(BASE_XML, max_bytes=0)
+    with pytest.raises(ValueError, match="limits"):
+        parse_target_xml(BASE_XML, max_depth=-1)
+
+
 @pytest.mark.asyncio
 async def test_fetch_layout_loads_target_and_nested_include_in_bounded_chunks() -> None:
     class XmlRemote:
@@ -99,3 +132,121 @@ async def test_fetch_layout_loads_target_and_nested_include_in_bounded_chunks() 
     assert layout.names == ("rax", "rbx", "rip", "eflags")
     assert any(b":core.xml:" in command for command in remote.commands)
     assert all(len(command) <= 96 for command in remote.commands)
+
+
+def test_parse_target_xml_accepts_unbound_xi_prefix_like_qemu() -> None:
+    xml = (
+        b'<target version="1.0">'
+        b'<xi:include href="core.xml"/>'
+        b'<feature name="f"><reg name="rip" bitsize="64"/></feature>'
+        b'</target>'
+    )
+    layout = parse_target_xml(
+        xml, include_loader=lambda path: CORE_XML if path == "core.xml" else None
+    )
+    assert layout.names == ("rax", "rbx", "rip")
+
+
+def test_register_layout_validation_and_mapping_helpers() -> None:
+    rax = RegisterSpec("rax", 64, 0)
+    assert list(RegisterSet({"rax": 1, "rip": 2})) == ["rax", "rip"]
+    values = RegisterSet({"rax": 1})
+    assert len(values) == 1
+    assert values.rax == 1
+    with pytest.raises(AttributeError):
+        _ = values.missing
+    with pytest.raises(RegisterError, match="no rip"):
+        _ = values.rip
+    with pytest.raises(RegisterError, match="negative"):
+        RegisterSpec("rax", 64, -1)
+    with pytest.raises(RegisterError, match="duplicate"):
+        RegisterLayout((rax, RegisterSpec("rax", 64, 8)))
+    with pytest.raises(RegisterError, match="contiguous"):
+        RegisterLayout((rax, RegisterSpec("rip", 64, 16)))
+    with pytest.raises(RegisterError, match="empty"):
+        RegisterLayout(())
+
+
+def test_parse_target_xml_rejects_bad_inputs_and_missing_include() -> None:
+    with pytest.raises(RegisterError, match="not found"):
+        parse_target_xml(BASE_XML, include_loader=lambda _: None)
+    with pytest.raises(RegisterError, match="bitsize"):
+        parse_target_xml(
+            b'<target><feature><reg name="rax"/></feature></target>'
+        )
+    with pytest.raises(RegisterError, match="no registers"):
+        parse_target_xml(b"<target><feature/></target>")
+    with pytest.raises(RegisterError, match="invalid target XML input"):
+        parse_target_xml(123)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_fetch_layout_rejects_bad_limits_and_invalid_qxfer_responses() -> None:
+    class EmptyRemote:
+        def __init__(self, replies: list[bytes]) -> None:
+            self.replies = replies
+            self.commands: list[bytes] = []
+
+        async def request(self, command: bytes) -> bytes:
+            self.commands.append(command)
+            if isinstance(self.replies[0], Exception):
+                raise self.replies.pop(0)
+            return self.replies.pop(0)
+
+    with pytest.raises(RegisterError, match="PacketSize is too small"):
+        await fetch_register_layout(EmptyRemote([]), packet_size=16)
+    with pytest.raises(ValueError, match="max_bytes"):
+        await fetch_register_layout(EmptyRemote([]), max_bytes=0)
+    with pytest.raises(ValueError, match="max_depth"):
+        await fetch_register_layout(EmptyRemote([]), max_depth=-1)
+
+    with pytest.raises(RegisterError, match="invalid qXfer XML response"):
+        await fetch_register_layout(EmptyRemote([b"x"]))
+    with pytest.raises(RegisterError, match="empty non-final"):
+        await fetch_register_layout(EmptyRemote([b"m"]))
+    with pytest.raises(RegisterError, match="cannot fetch"):
+        await fetch_register_layout(EmptyRemote([RuntimeError("boom")]))
+    with pytest.raises(RegisterError, match="byte limit"):
+        await fetch_register_layout(EmptyRemote([b"m" + b"a" * 100]), max_bytes=8)
+
+
+@pytest.mark.asyncio
+async def test_fetch_layout_rejects_include_cycle_and_missing_nested_href() -> None:
+    class Remote:
+        def __init__(self, resources: dict[str, bytes]) -> None:
+            self.resources = resources
+
+        async def request(self, command: bytes) -> bytes:
+            _, _, _, path, span = command.decode().split(":", 4)
+            offset, length = (int(part, 16) for part in span.split(",", 1))
+            data = self.resources[path][offset : offset + length]
+            final = offset + len(data) >= len(self.resources[path])
+            return (b"l" if final else b"m") + data
+
+    root = b'<target xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include href="a.xml"/></target>'
+    cyclic = Remote({"target.xml": root, "a.xml": root})
+    with pytest.raises(RegisterError, match="cycle"):
+        await fetch_register_layout(cyclic)
+
+    nested_no_href = b'<target xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include href="a.xml"/></target>'
+    missing_nested = Remote(
+        {
+            "target.xml": nested_no_href,
+            "a.xml": b'<feature xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include/></feature>',
+        }
+    )
+    with pytest.raises(RegisterError, match="no href"):
+        await fetch_register_layout(missing_nested)
+
+    bad_inner = Remote(
+        {
+            "target.xml": nested_no_href,
+            "a.xml": b"<feature>",
+        }
+    )
+    with pytest.raises(RegisterError, match="invalid target XML in a.xml"):
+        await fetch_register_layout(bad_inner)
+
+    bad_root = Remote({"target.xml": b"<target>"})
+    with pytest.raises(RegisterError, match="invalid target XML in target.xml"):
+        await fetch_register_layout(bad_root)
