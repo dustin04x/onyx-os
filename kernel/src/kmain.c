@@ -7,6 +7,7 @@
 #include "idt.h"
 #include "onyx.h"
 #include "limine.h"
+#include "paging.h"
 #include "serial.h"
 #include "workload.h"
 
@@ -61,7 +62,8 @@ void kmain(void)
     __asm__ volatile("mov $0x1234, %%ax\n\tmov %%ax, %%ds" : : : "ax");
     serial_halt_forever();
 #else
-    serial_write("workload started\n");
-    workload_loop();
+    /* Enable ONYX page tables, switch stacks, and enter the workload loop.
+     * paging_init never returns. */
+    paging_init(&info);
 #endif
 }

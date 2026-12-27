@@ -63,6 +63,7 @@ void bootinfo_collect(struct bootinfo *info)
     if (memmap != 0 && memmap->entries != 0) {
         info->memmap_available = 1;
         info->memmap_region_count = memmap->entry_count;
+        info->memmap_entries = memmap->entries;
 
         for (uint64_t i = 0; i < memmap->entry_count; i++) {
             struct limine_memmap_entry *entry = memmap->entries[i];

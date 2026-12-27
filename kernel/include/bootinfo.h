@@ -4,6 +4,9 @@
 
 #include <stdint.h>
 
+struct limine_memmap_entry;
+
+/* Verified Limine boot information and concise serial summary. */
 struct bootinfo {
     int bootloader_available;
     const char *bootloader_name;
@@ -18,6 +21,7 @@ struct bootinfo {
 
     int memmap_available;
     uint64_t memmap_region_count;
+    struct limine_memmap_entry **memmap_entries;
     uint64_t usable_regions;
     uint64_t usable_bytes;
     uint64_t reserved_regions;
