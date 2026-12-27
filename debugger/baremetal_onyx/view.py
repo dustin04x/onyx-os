@@ -91,6 +91,24 @@ class MemoryView:
 
 
 @dataclass(frozen=True)
+class WatchpointRow:
+    address: int
+    kind: str = "write"
+    length: int = 8
+
+
+@dataclass(frozen=True)
+class VariableRow:
+    name: str
+    type_name: str
+    scope: str
+    value: str | None = None
+    address: int | None = None
+    byte_size: int | None = None
+    error: str | None = None
+
+
+@dataclass(frozen=True)
 class UiSnapshot:
     state: DebuggerState = DebuggerState.DISCONNECTED
     status: str = "not connected"
@@ -100,6 +118,9 @@ class UiSnapshot:
     cfg: CfgView | None = None
     symbols: tuple[SymbolRow, ...] = ()
     memory: MemoryView | None = None
+    watchpoints: tuple[WatchpointRow, ...] = ()
+    variables: tuple[VariableRow, ...] = ()
+    variables_error: str | None = None
     error: str | None = None
     stale: bool = False
 
@@ -143,5 +164,27 @@ class ControllerProtocol(Protocol):
     async def return_to_rip(self) -> None: ...
 
     async def set_memory_address(self, text: str) -> None: ...
+
+    async def write_memory(
+        self, address: int | str, data: bytes | str
+    ) -> None: ...
+
+    async def write_memory_text(self, text: str) -> None: ...
+
+    async def write_register(self, name: str, value: int | str) -> None: ...
+
+    async def write_register_text(self, text: str) -> None: ...
+
+    async def add_watchpoint(
+        self, address: int, kind: str = "write", length: int = 8
+    ) -> None: ...
+
+    async def remove_watchpoint(
+        self, address: int, kind: str = "write"
+    ) -> None: ...
+
+    async def toggle_watchpoint(
+        self, address: int, kind: str = "write", length: int = 8
+    ) -> None: ...
 
     async def shutdown(self) -> None: ...

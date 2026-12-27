@@ -32,7 +32,7 @@ Screen {
     width: 100%;
 }
 
-#memory-input {
+#memory-input, #write-input, #register-input {
     display: none;
     height: 1;
     border: none;
@@ -40,7 +40,7 @@ Screen {
     color: #ffffff;
 }
 
-#disassembly, #cfg, #registers, #symbols, #memory {
+#disassembly, #cfg, #registers, #symbols, #memory, #variables, #watchpoints {
     border: solid #303030;
     padding: 0 1;
 }
@@ -49,10 +49,12 @@ Screen {
     height: 1fr;
 }
 
-#cfg { height: 35%; }
-#registers { height: 20%; }
-#symbols { height: 25%; }
-#memory { height: 20%; }
+#cfg { height: 24%; }
+#registers { height: 15%; }
+#variables { height: 16%; }
+#watchpoints { height: 10%; }
+#symbols { height: 15%; }
+#memory { height: 15%; }
 
 .status { color: #ffffff; }
 .address { color: #7aa2f7; }

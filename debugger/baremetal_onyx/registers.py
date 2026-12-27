@@ -64,6 +64,20 @@ class RegisterLayout:
     def names(self) -> tuple[str, ...]:
         return tuple(register.name for register in self.registers)
 
+    def spec(self, name: str) -> RegisterSpec:
+        """Return the register specification for ``name`` or raise RegisterError."""
+        for register in self.registers:
+            if register.name == name:
+                return register
+        raise RegisterError(f"target register layout has no register: {name}")
+
+    def index_of(self, name: str) -> int:
+        """Return the register number used by RSP ``P`` packets (XML order)."""
+        for index, register in enumerate(self.registers):
+            if register.name == name:
+                return index
+        raise RegisterError(f"target register layout has no register: {name}")
+
 
 class RegisterSet(Mapping[str, int]):
     """Immutable register name/value mapping decoded from a target ``g`` reply."""
@@ -263,6 +277,62 @@ def decode_registers(layout: RegisterLayout, blob: bytes | str) -> RegisterSet:
             raise RegisterError(f"register {spec.name} exceeds g-packet data")
         values[spec.name] = int.from_bytes(raw[start:end], "little")
     return RegisterSet(values)
+
+
+def encode_register_value(spec: RegisterSpec, value: int) -> bytes:
+    """Encode one register value in target byte order (little-endian x86)."""
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise RegisterError(f"register {spec.name} value must be an integer")
+    if value < 0 or value >= 1 << spec.bitsize:
+        raise RegisterError(
+            f"register {spec.name} value 0x{value:x} does not fit in {spec.bitsize} bits"
+        )
+    return value.to_bytes(spec.byte_size, "little")
+
+
+def encode_registers(
+    layout: RegisterLayout,
+    values: Mapping[str, int],
+    *,
+    base: RegisterSet | None = None,
+) -> bytes:
+    """Build a full ``G`` register blob from current values plus replacements.
+
+    Any register omitted from ``values`` is copied from ``base``; when no base
+    is supplied every register must be explicitly provided.
+    """
+    if not isinstance(values, Mapping):
+        raise RegisterError("register values must be a mapping")
+    known = set(layout.names)
+    for name in values:
+        if not isinstance(name, str):
+            raise RegisterError("register name must be a string")
+        if name not in known:
+            raise RegisterError(f"target register layout has no register: {name}")
+    blob = bytearray()
+    for spec in layout.registers:
+        if spec.name in values:
+            value = values[spec.name]
+        elif base is not None and spec.name in base:
+            value = base[spec.name]
+        else:
+            raise RegisterError(f"missing value for register: {spec.name}")
+        blob.extend(encode_register_value(spec, value))
+    return bytes(blob)
+
+
+def replace_register_bytes(
+    layout: RegisterLayout, blob: bytes, name: str, value: int
+) -> bytes:
+    """Replace one register in a raw ``g`` register blob."""
+    raw = bytes(blob)
+    if len(raw) != layout.byte_size:
+        raise RegisterError(
+            f"register blob length mismatch: expected {layout.byte_size} bytes, got {len(raw)}"
+        )
+    spec = layout.spec(name)
+    encoded = encode_register_value(spec, value)
+    return raw[: spec.offset] + encoded + raw[spec.offset + spec.byte_size :]
 
 
 async def fetch_register_layout(

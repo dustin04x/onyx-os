@@ -20,6 +20,8 @@ from baremetal_onyx.view import (
     SnapshotListener,
     SymbolRow,
     UiSnapshot,
+    VariableRow,
+    WatchpointRow,
 )
 
 
@@ -71,6 +73,31 @@ class FakeController:
     async def set_memory_address(self, text: str) -> None:
         self.calls.append(f"memory:{text}")
 
+    async def write_memory(self, address: int | str, data: bytes | str) -> None:
+        self.calls.append(f"write_memory:{address}:{data!r}")
+
+    async def write_memory_text(self, text: str) -> None:
+        self.calls.append(f"write_memory_text:{text}")
+
+    async def write_register(self, name: str, value: int | str) -> None:
+        self.calls.append(f"write_register:{name}:{value!r}")
+
+    async def write_register_text(self, text: str) -> None:
+        self.calls.append(f"write_register_text:{text}")
+
+    async def add_watchpoint(
+        self, address: int, kind: str = "write", length: int = 8
+    ) -> None:
+        self.calls.append(f"add_watchpoint:{address:x}:{kind}:{length}")
+
+    async def remove_watchpoint(self, address: int, kind: str = "write") -> None:
+        self.calls.append(f"remove_watchpoint:{address:x}:{kind}")
+
+    async def toggle_watchpoint(
+        self, address: int, kind: str = "write", length: int = 8
+    ) -> None:
+        self.calls.append(f"watchpoint:{address:x}:{kind}:{length}")
+
     async def shutdown(self) -> None:
         self.calls.append("shutdown")
 
@@ -104,6 +131,10 @@ async def test_wide_layout_and_stopped_snapshot() -> None:
         assert app.screen.query_one("#registers") is not None
         assert app.screen.query_one("#symbols") is not None
         assert app.screen.query_one("#memory") is not None
+        assert app.screen.query_one("#variables") is not None
+        assert app.screen.query_one("#watchpoints") is not None
+        assert app.screen.query_one("#write-input") is not None
+        assert app.screen.query_one("#register-input") is not None
 
 
 @pytest.mark.asyncio
@@ -398,3 +429,181 @@ def test_cli_parser_rejects_missing_kernel_and_bad_port(tmp_path) -> None:
     for bad_port in ("0", "65536", "abc", "-1"):
         with pytest.raises(SystemExit):
             parser.parse_args(["--kernel", str(kernel), "--port", bad_port])
+
+
+@pytest.mark.asyncio
+async def test_write_inputs_submit_and_escape_cancels() -> None:
+    controller = FakeController()
+    controller.publish(navigable_snapshot())
+    app = OnyxApp(controller)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+
+        await pilot.press("w")
+        write_input = app.query_one("#write-input")
+        assert write_input.display is True
+        assert app.focused is write_input
+        write_input.value = "8000 aa bb"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert "write_memory_text:8000 aa bb" in controller.calls
+        assert write_input.display is False
+        assert write_input.value == ""
+
+        await pilot.press("w")
+        assert write_input.display is True
+        await pilot.press("escape")
+        await pilot.pause()
+        assert write_input.display is False
+        assert not any(call.startswith("write_memory_text:") for call in controller.calls[:-1])
+
+        await pilot.press("v")
+        register_input = app.query_one("#register-input")
+        assert register_input.display is True
+        assert app.focused is register_input
+        register_input.value = "rax=0x1234"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert "write_register_text:rax=0x1234" in controller.calls
+        assert register_input.display is False
+        assert register_input.value == ""
+
+        await pilot.press("v")
+        assert register_input.display is True
+        await pilot.press("escape")
+        await pilot.pause()
+        assert register_input.display is False
+        assert controller.calls.count("write_register_text:rax=0x1234") == 1
+
+        # Empty submissions close the input without touching the target.
+        await pilot.press("w")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert write_input.display is False
+        assert controller.calls.count("write_memory_text:8000 aa bb") == 1
+
+
+@pytest.mark.asyncio
+async def test_watchpoint_key_toggles_at_disassembly_cursor() -> None:
+    controller = FakeController()
+    controller.publish(navigable_snapshot())
+    app = OnyxApp(controller)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        await pilot.press("t")
+        await pilot.pause()
+        assert "watchpoint:401000:write:8" in controller.calls
+
+
+@pytest.mark.asyncio
+async def test_write_and_watchpoint_actions_are_disabled_while_running() -> None:
+    controller = FakeController()
+    controller.publish(UiSnapshot(state=DebuggerState.RUNNING, status="running", stale=True))
+    app = OnyxApp(controller)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        calls_before = list(controller.calls)
+        await pilot.press("w")
+        await pilot.press("v")
+        await pilot.press("t")
+        await pilot.pause()
+        assert app.query_one("#write-input").display is False
+        assert app.query_one("#register-input").display is False
+        assert app.focused is None
+        assert controller.calls == calls_before
+
+
+@pytest.mark.asyncio
+async def test_variables_and_watchpoints_panels_render_rows_and_errors() -> None:
+    controller = FakeController()
+    app = OnyxApp(controller)
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()
+        controller.publish(
+            UiSnapshot(
+                state=DebuggerState.STOPPED,
+                status="stopped",
+                variables=(
+                    VariableRow(
+                        "workload_sink",
+                        "volatile int32_t",
+                        "global",
+                        value="-7",
+                        address=0x401020,
+                        byte_size=4,
+                    ),
+                    VariableRow(
+                        "a",
+                        "int32_t",
+                        "parameter",
+                        value="5",
+                        address=0x7FF0,
+                        byte_size=4,
+                    ),
+                    VariableRow(
+                        "missing",
+                        "int",
+                        "local",
+                        error="variable location is unavailable at this PC",
+                    ),
+                    VariableRow("unavailable", "int", "local"),
+                ),
+                watchpoints=(
+                    WatchpointRow(0x401020, "write", 4),
+                    WatchpointRow(0x7FF0, "access", 8),
+                ),
+            )
+        )
+        await pilot.pause()
+        variables_text = app.query_one("#variables").render().plain
+        assert "[global] workload_sink: volatile int32_t = -7  @ 0x401020" in variables_text
+        assert "[param] a: int32_t = 5  @ 0x7ff0" in variables_text
+        assert "<error: variable location is unavailable at this PC>" in variables_text
+        assert "<unavailable>" in variables_text
+        watchpoints_text = app.query_one("#watchpoints").render().plain
+        assert "write  0x0000000000401020  4 byte(s)" in watchpoints_text
+        assert "access  0x0000000000007ff0  8 byte(s)" in watchpoints_text
+
+        controller.publish(
+            UiSnapshot(
+                state=DebuggerState.STOPPED,
+                status="stopped",
+                variables=(),
+                variables_error="cannot inspect DWARF variables: malformed data",
+            )
+        )
+        await pilot.pause()
+        assert "malformed data" in app.query_one("#variables").render().plain
+        assert "No watchpoints data" in app.query_one("#watchpoints").render().plain
+
+        controller.publish(
+            UiSnapshot(state=DebuggerState.RUNNING, status="running", stale=True)
+        )
+        await pilot.pause()
+        assert "STALE" in app.query_one("#variables").render().plain
+        assert "STALE" in app.query_one("#watchpoints").render().plain
+
+
+@pytest.mark.asyncio
+async def test_narrow_layout_panels_six_and_seven() -> None:
+    controller = FakeController()
+    controller.publish(navigable_snapshot())
+    app = OnyxApp(controller)
+    async with app.run_test(size=(60, 20)) as pilot:
+        await pilot.pause()
+        await pilot.press("6")
+        await pilot.pause()
+        assert app.query_one("#variables").display is True
+        assert app.query_one("#disassembly").display is False
+        assert app.query_one("#watchpoints").display is False
+        await pilot.press("7")
+        await pilot.pause()
+        assert app.query_one("#watchpoints").display is True
+        assert app.query_one("#variables").display is False
+        await pilot.press("1")
+        await pilot.pause()
+        assert app.active_panel == 1
+        assert app.query_one("#disassembly").display is True
+        await app.action_next_panel()
+        assert app.active_panel == 2
+        assert app.query_one("#cfg").display is True

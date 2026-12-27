@@ -4,76 +4,95 @@ BAREMETAL: ONYX is a small freestanding higher-half x86-64 kernel that boots und
 via Limine, paired with a Linux host debugger that talks to QEMU's GDB stub
 directly over the GDB Remote Serial Protocol (RSP). The debugger has a compact,
 radare2-visual-style terminal interface (Textual) with live disassembly, a
-single-function control-flow graph, registers, ELF symbols and memory. Every
-value shown in the interface comes from the running target or the kernel ELF —
-there are no simulated or invented registers, instructions or memory.
+single-function control-flow graph, registers, ELF symbols, memory, DWARF
+variables and hardware watchpoints. Every value shown in the interface comes
+from the running target or the kernel ELF — there are no simulated or invented
+registers, instructions or memory.
 
 ## Current status
 
 `DEVELOPMENT.md` is the authoritative living plan, decisions log and status
 record. At the time of writing:
 
-All milestones M0–M8 are implemented: Limine ISO build, serial boot, kernel
-GDT/IDT/workload, RSP backend, live disassembly, Textual debugger, honest CFG,
-and verification. `sh scripts/verify.sh` (or `make verify`) runs the full
-clean-build, serial, selftest, unit, real-QEMU integration and hygiene suite.
+Milestones M0–M8 and expansion Phases 0–8 are complete: the original Limine
+ISO build, serial boot, kernel GDT/IDT/workload and RSP debugger are joined by
+4-level paging and a physical page allocator, PIC/PIT timer interrupts, a
+ring-3 init process loaded from Limine modules with int `0x80` syscalls and a
+read-only VFS, debugger register/memory writes, hardware watchpoints and DWARF
+variable inspection, plus optional KVM/UEFI boot, a raw USB image target and a
+CI workflow. `sh scripts/verify.sh` (or `make verify`) runs the full
+clean-build, serial, selftest, unit, real-QEMU integration and hygiene suite,
+including optional KVM and UEFI checks when the host supports them. The final
+local run passed with 238 unit tests, 11 live-QEMU integration tests, and both
+optional KVM and UEFI smoke checks.
 
 ## Architecture
 
 ```text
-kernel/src/*.S, *.c + kernel/linker.ld
-        │  gcc / GNU as / ld (freestanding, no libc/runtime/SSE)
-        ▼
-build/kernel.elf ─────────────┐
-kernel/limine.conf            │  scripts/make_iso.sh:
-third_party/limine/*          ├─ xorriso hybrid BIOS/UEFI ISO + limine bios-install
-                              ▼
-                    build/onyx.iso
+kernel/src/*.S, *.c + kernel/linker.ld      user/src/*.S, *.c + user/user.ld
+        │  gcc / GNU as / ld (freestanding)          │
+        ▼                                            ▼
+build/kernel.elf                           build/user.elf (ring-3 init)
+        │                                            │
+kernel/limine.conf            scripts/make_iso.sh     │  Limine modules:
+third_party/limine/*          xorriso hybrid ISO +    │  /init.elf, /hello.txt
+                              limine bios-install     ▼
+                    build/onyx.iso ───────────────────┘
                               │
-                              │  qemu-system-x86_64 (TCG, -no-reboot,
-                              │  serial → build/logs/serial.log)
+                              │  qemu-system-x86_64 (TCG default, -no-reboot,
+                              │  serial → build/logs/serial.log; optional KVM/UEFI;
+                              │  build/onyx-usb.img for raw hybrid BIOS/UEFI media)
                               ▼
-              ┌────────────────────────────────────────┐
-              │ QEMU guest: BAREMETAL: ONYX kernel     │
-              │ higher-half x86-64, polled COM1        │
-              │ QEMU built-in GDB stub                 │
-              └────────────────────────────────────────┘
+              ┌─────────────────────────────────────────────────────┐
+              │ QEMU guest: BAREMETAL: ONYX                          │
+              │ higher-half x86-64, 4-level paging + page allocator  │
+              │ GDT/TSS/IDT, PIC/PIT timer, ring-3 init + VFS + libc │
+              │ Limine modules as read-only initrd, polled COM1      │
+              │ QEMU built-in GDB stub                               │
+              └─────────────────────────────────────────────────────┘
                               ▲
                               │  TCP 127.0.0.1:1234, direct RSP
-                              │  (no GDB subprocess; target.xml + g packet,
-                              │   Z0/z0 software breakpoints, s/c, 0x03 pause)
+                              │  (no GDB subprocess; target.xml + g/G packets,
+                              │   m/M memory, P registers, Z0/z0 breakpoints,
+                              │   Z2/Z3/Z4 watchpoints, s/c, 0x03 pause)
                               │
-              ┌─────────────────────────────────┐
-              │ Python debugger (host, .venv)   │
-              │ rsp/remote/registers/target     │
-              │ ELF symbols (pyelftools)        │
-              │ Capstone disassembly + CFG      │
-              │ Textual TUI (five panels)       │
-              └─────────────────────────────────┘
+              ┌─────────────────────────────────────┐
+              │ Python debugger (host, .venv)       │
+              │ rsp/remote/registers/target         │
+              │ ELF symbols + DWARF (pyelftools)    │
+              │ Capstone disassembly + CFG          │
+              │ Textual TUI (seven panels)          │
+              └─────────────────────────────────────┘
 ```
 
 ## Debugger screenshot
 
 ![BAREMETAL: ONYX live debugger — real QEMU capture](docs/screenshots/onyx-debugger.svg)
 
-Live capture from the running QEMU target (no mock data). Five Textual panels — disassembly, control-flow graph, registers, ELF symbols and memory — showing a real stop at kernel RIP `0xffffffff80000dcc` inside `workload_loop`. Captured headlessly with Textual Pilot against the live QEMU GDB stub.
+Live capture from the running QEMU target (no mock data). Seven Textual panels —
+disassembly, control-flow graph, registers, ELF symbols, memory, DWARF variables
+and hardware watchpoints — showing a real stop inside `workload_loop` with a live
+memory view and an armed hardware write watchpoint. Captured headlessly with
+Textual Pilot against the live QEMU GDB stub.
 
 ### Directory layout
 
 ```text
-Makefile                  # kernel build, ISO, QEMU run, tests, verification
+Makefile                  # kernel + userland build, ISO/USB, QEMU run, tests, verification
 README.md                 # this file
-DEVELOPMENT.md            # plan, decisions, milestone status, verification log
+DEVELOPMENT.md            # plan, decisions, phase/milestone status, verification log
 requirements.txt          # runtime Python deps (textual, capstone, pyelftools)
 requirements-dev.txt      # -r requirements.txt + pytest + pytest-asyncio
 pytest.ini                # pythonpath=debugger, testpaths=debugger/tests
 kernel/                   # linker script, limine.conf, headers, C and GNU asm sources
-scripts/                  # make_iso.sh, run_serial.sh, verify.sh, debug helpers
+user/                     # ring-3 init ELF, minimal libc, linker script, /hello.txt
+scripts/                  # ISO/USB, serial/debug run, KVM/OVMF checks, verify helpers
+.github/workflows/        # CI running make verify under TCG on Ubuntu
 third_party/limine/       # pinned Limine v12.12.0 boot files + provenance/license
-debugger/baremetal_onyx/  # host Python package (RSP, target, symbols, disasm, cfg, controller, ui)
-debugger/tests/unit/         # pytest, no QEMU
+debugger/baremetal_onyx/  # host Python package (RSP, target, symbols, DWARF, disasm, cfg, controller, ui)
+debugger/tests/unit/      # pytest, no QEMU
 debugger/tests/integration/  # pytest with real QEMU (qemu_harness.py)
-docs/                     # additional project notes, if any
+docs/screenshots/         # real live-QEMU debugger capture used by this README
 ```
 
 ## Prerequisites
@@ -99,9 +118,17 @@ Host Python:
   or activate the venv.
 
 QEMU runs with TCG single-threaded by default (`-accel tcg,thread=single`),
-which is deterministic and reliable for GDB-stub debugging. KVM is not required;
-if you experiment with KVM, expect breakpoint/stepping behavior to be less
-predictable and verify it yourself.
+which is deterministic and reliable for GDB-stub debugging. KVM is optional and
+never used implicitly: `make run-serial-kvm`, `make run-debug-kvm`,
+`make debug-kvm` or `QEMU_ACCEL=kvm` first validate `/dev/kvm` (character device,
+read/write) and `vmx`/`svm` CPU support. If validation fails the command stops
+with an actionable error instead of silently falling back to TCG. Breakpoint and
+stepping behavior may be less predictable under KVM; use TCG for debugging.
+
+UEFI boot is optional: `make run-serial-uefi` locates OVMF firmware (or uses
+`ONYX_OVMF_FIRMWARE`, or `ONYX_OVMF_CODE` + `ONYX_OVMF_VARS`) and boots the same
+ISO in UEFI mode. Missing OVMF is an error for that target; `make verify` skips
+only its optional UEFI smoke check when no firmware is installed.
 
 ## Setup and build
 
@@ -123,23 +150,44 @@ Optionally activate it in your shell (not required if you use `.venv/bin/python`
 source .venv/bin/activate.fish
 ```
 
-Build the kernel ELF and hybrid BIOS/UEFI ISO (`build/kernel.elf`,
-`build/onyx.iso`):
+Build the kernel ELF, ring-3 init ELF and hybrid BIOS/UEFI ISO
+(`build/kernel.elf`, `build/user.elf`, `build/onyx.iso`):
 
 ```fish
 make iso
 ```
 
-`make clean` removes `build/` (kernel objects, ELF, ISO, staged ISO directory,
-logs, kernel map). It does **not** remove `.venv/` or `third_party/`.
+Create a validated raw hybrid BIOS/UEFI image suitable for writing to a USB
+device or disk (`build/onyx-usb.img`):
+
+```fish
+make usb
+```
+
+`make usb` validates the ISO's MBR/GPT metadata and copies it inside `build/`;
+it never opens or writes a block device itself, and prints a `dd` command you
+can review. Boot from physical hardware has not been tested on this project.
+
+`make clean` removes `build/` (kernel/user objects, ELFs, ISO, USB image, staged
+ISO directory, logs, kernel map). It does **not** remove `.venv/` or
+`third_party/`.
 
 ## Running the kernel
 
 Serial boot check — bounded QEMU run, serial log to `build/logs/serial.log`,
-printed to the terminal; succeeds only when the expected boot marker is present:
+printed to the terminal; succeeds only when the expected boot markers are
+present. A healthy boot demonstrates paging, the 100 Hz timer IRQ, the VFS
+listing, ring-3 init completing with status 42 and the kernel workload starting:
 
 ```fish
 make run-serial
+```
+
+Optional accelerated and firmware variants:
+
+```fish
+make run-serial-kvm   # KVM; validates /dev/kvm + vmx/svm first; log serial-kvm.log
+make run-serial-uefi  # UEFI via OVMF; log serial-uefi.log
 ```
 
 Run under QEMU with the GDB stub enabled (`-gdb tcp:$GDB_HOST:$GDB_PORT`, no
@@ -149,6 +197,10 @@ attaches). Serial output is visible on the console:
 ```fish
 make run-debug
 ```
+
+Use `make run-debug-kvm` for the same debug target under KVM, or set
+`QEMU_ACCEL` (supported values: `tcg`, `tcg,thread=single`,
+`tcg,thread=multi`, `kvm`).
 
 In a second terminal, launch the debugger UI:
 
@@ -171,6 +223,7 @@ QEMU on exit:
 make debug
 ```
 
+`make debug-kvm` runs the same wrapper with KVM validated first.
 `make run-debug` + `make debugger` remain available for two-terminal use.
 
 ### GDB stub security
@@ -199,9 +252,10 @@ See `DEVELOPMENT.md` for exact specifications.
 ### Screen layout
 
 - **Header:** title, protocol, current state, and stop reason.
-- **Panels:** five panels — **DISASSEMBLY** (dominant width), **CONTROL FLOW**,
-  **REGISTERS**, **SYMBOLS**, **MEMORY**. Wide terminals show all five; narrow
-  terminals show one active panel at a time and use `1`–`5`/Tab to switch.
+- **Panels:** seven panels — **DISASSEMBLY** (dominant width), **CONTROL FLOW**,
+  **REGISTERS**, **VARIABLES**, **WATCHPOINTS**, **SYMBOLS**, **MEMORY**. Wide
+  terminals show all seven; narrow terminals show one active panel at a time and
+  use `1`–`7`/Tab to switch.
 - **Footer:** context-sensitive key hints for the current state.
 - **Theme:** black background, compact monospace layout, distinct styles for
   addresses, mnemonics, registers, operands, symbol labels, current RIP, cursor,
@@ -221,10 +275,13 @@ text input.
 | `F2` / `b` | Toggle breakpoint at the disassembly cursor |
 | `F4` / `r` | Reconnect / detach and reconnect |
 | `m` | Open memory address/symbol input |
-| `Esc` | Leave the memory input (return focus) |
-| `1`–`5` / `Tab` | Focus/select a panel (narrow layout switches active panel) |
+| `w` | Open memory write input: `<address-or-symbol> <hex bytes>` |
+| `v` | Open register write input: `<register>=<value>` |
+| `t` | Toggle an 8-byte hardware write watchpoint at the disassembly cursor |
+| `Esc` | Leave the active input (return focus) |
+| `1`–`7` / `Tab` | Focus/select a panel (narrow layout switches active panel) |
 | `Up` / `Down` | Move the disassembly cursor (or symbol selection) |
-| `Home` | Return the disassembly cursor to the real RIP |
+| `Home` / `h` | Return the disassembly cursor to the real RIP |
 | `Enter` | On a symbol: show it in the disassembly view |
 | `q` | Quit |
 
@@ -238,13 +295,30 @@ text input.
   Only pause (and quit) are active.
 - **Disconnected/connecting:** no target snapshot is kept; panels show explicit
   placeholders ("no data"), never old values as if live.
-- **Memory:** read-only hex + ASCII. The default view is raw stack memory at the
-  real RSP. Qwords that exactly equal known symbol addresses are annotated as
-  "symbol match"; this is **not** a backtrace. Read failures display an explicit
-  unreadable message, distinct from zero bytes.
-- **Breakpoints:** software breakpoints via `Z0`/`z0`; the debugger caches the
-  original bytes and overlays them in disassembly so `0xCC` is never displayed as
-  code. Detach removes all active breakpoints.
+- **Memory:** hex + ASCII, read/write while stopped. The default view is raw
+  stack memory at the real RSP; `m` opens an address or symbol input. `w` writes
+  hex bytes via bounded RSP `M` packets to a hex address (or listed symbol name)
+  and then re-anchors the view on the written address. Qwords that exactly equal
+  known symbol addresses are annotated as "symbol match"; this is **not** a
+  backtrace. Read failures display an explicit unreadable message, distinct from
+  zero bytes.
+- **Register writes:** `v` accepts `<register>=<value>` (decimal or `0x` hex),
+  writes with RSP `P`, and verifies the value by reading registers back from the
+  target. Errors and target rejections are shown in the status line.
+- **Breakpoints and watchpoints:** software breakpoints use `Z0`/`z0`; the
+  debugger caches the original bytes and overlays them in disassembly so `0xCC`
+  is never displayed as code. `t` toggles an 8-byte hardware write watchpoint at
+  the disassembly cursor; the controller also supports hardware write/read/access
+  watchpoints (`Z2`/`Z3`/`Z4`). The 0W/0R/0A stop replies are classified and shown
+  in the status line. Detach removes all active breakpoints and watchpoints.
+  Hardware slots are limited by the emulated CPU, so the target may reject
+  additional watchpoints with a clear error.
+- **DWARF variables:** the **VARIABLES** panel reads DWARF from the kernel ELF,
+  resolves variables in lexical scope at the live RIP, and evaluates common
+  location expressions against current target registers and memory. Reads are
+  bounded (64 KiB per variable, at most 256 array elements shown); unsupported
+  expressions, malformed debug info and read failures are reported explicitly,
+  never replaced with invented values.
 - **Symbols:** only real ELF `.symtab` function symbols are listed. `Enter` jumps
   the disassembly view to that symbol, reading live target bytes.
 - **Disassembly:** anchored at a function-symbol start (or requested address when
@@ -260,14 +334,21 @@ text input.
 - **Integration tests** (`debugger/tests/integration`, `make test-integration`): pytest against real QEMU only. `qemu_harness.py` starts a fresh QEMU
   instance per test/module with TCG, a free loopback port and serial to a log,
   waits for the workload-started marker with a deadline, and always kills its
-  process group. Test facts come only from the real target. Missing QEMU, ISO or
-  tools fail; tests never skip as a pass.
+  process group. Test facts come only from the real target, including live
+  memory/register writes (restored afterwards), hardware watchpoints and DWARF
+  variable evaluation. Missing QEMU, ISO or tools fail; tests never skip as a
+  pass.
 - **Exception selftests** (`make selftest`, also `make run-selftest`): builds and runs separate self-test images for `#UD` (no
   hardware error code) and `#GP` (with error code), checks serial markers and
   timeout, and confirms each prints the expected vector and return frame then
   halts. Normal images contain no deliberate traps.
 - **Serial boot check** (`make run-serial`): bounded QEMU run; passes only when
-  the expected serial marker appears in `build/logs/serial.log`.
+  all expected boot markers appear in `build/logs/serial.log` (`serial boot OK`,
+  `Paging enabled`, `timer IRQ ok`, `VFS files:`,
+  `ring3: init complete, status=42`, `workload started`).
+- **CI:** `.github/workflows/ci.yml` runs `make verify` under TCG on Ubuntu
+  with Python 3.12 and uploads `build/logs` when a run fails. KVM is not
+  required in CI.
 
 ### `make verify`
 
@@ -275,20 +356,30 @@ text input.
 root). It performs, and fails loudly on the first failure:
 
 1. Preflight check that the Makefile has the required targets (`clean`, `iso`,
-   `run-serial`, `test`, `test-integration`, and `selftest` or `run-selftest`).
+   `usb`, `run-serial`, `run-serial-kvm`, `run-serial-uefi`, `run-debug-kvm`,
+   `debug-kvm`, `test`, `test-integration`, and `selftest` or `run-selftest`),
+   plus `sh -n` syntax checks for `scripts/*.sh`.
 2. `make clean` (removes only `build/`).
 3. `make iso` and checks `build/onyx.iso` exists.
-4. `make run-serial` and checks `build/logs/serial.log` exists.
-5. Exception selftests via the detected target.
-6. Unit tests via `make test`.
-7. Real-QEMU integration tests via `make test-integration`.
-8. Git hygiene: fails if generated/cache paths (`build/`, `.venv/`,
-   `__pycache__`, `.pytest_cache`, `htmlcov`, `.coverage`, `*.pyc`/`*.pyo`,
-   `*.log`, or the built `third_party/limine/limine`) are tracked by git. It
-   does not fail on legitimate untracked source files.
-9. Checks that no QEMU process using `onyx.iso` is still running. It does
-   **not** kill processes automatically (to avoid touching unrelated QEMU
-   instances); it reports them and fails.
+4. `make run-serial` and checks `build/logs/serial.log` has the boot markers
+   listed above.
+5. `make usb`, checks `build/onyx-usb.img` is non-empty and matches the ISO.
+6. Optional KVM smoke (`make run-serial-kvm`) when `scripts/check_kvm.sh`
+   reports KVM usable; otherwise prints why it was skipped. When available it
+   must pass and its serial log must have the boot markers.
+7. Optional UEFI smoke (`make run-serial-uefi`) when `scripts/find_ovmf.sh`
+   finds OVMF firmware; otherwise prints a skip. When available it must pass and
+   its serial log must have the boot markers.
+8. Exception selftests via the detected target.
+9. Unit tests via `make test`.
+10. Real-QEMU integration tests via `make test-integration`.
+11. Git hygiene: fails if generated/cache paths (`build/`, `.venv/`,
+    `__pycache__`, `.pytest_cache`, `htmlcov`, `.coverage`, `*.pyc`/`*.pyo`,
+    `*.log`, or the built `third_party/limine/limine`) are tracked by git. It
+    does not fail on legitimate untracked source files.
+12. Checks that no QEMU process using `onyx.iso` or `onyx-usb.img` is still
+    running. It does **not** kill processes automatically (to avoid touching
+    unrelated QEMU instances); it reports them and fails.
 
 A missing dependency, failed test, skipped required target or leaked BAREMETAL: ONYX
 QEMU process means verification fails. The script prints a concise PASS summary
@@ -298,20 +389,38 @@ only after every step succeeds.
 
 Kernel / system scope (deliberate, see `DEVELOPMENT.md`):
 
-- No paging setup, virtual memory management or allocator; no ring 3, syscalls,
-  scheduling, timers, interrupt-driven I/O, SMP, networking, disks/filesystems,
-  libc or graphics mode.
-- Interrupts stay disabled; the legacy PIC is left masked and not remapped.
-  Exception handlers print diagnostics and halt; there is no exception resume.
-- Single vCPU under QEMU; TCG is the default and tested configuration.
+- Implemented: 4-level paging with 4 KiB kernel pages and 2 MiB huge pages for
+  the HHDM, a physical page allocator, remapped 8259 PIC (vectors 32–47) and
+  100 Hz PIT timer, a single ring-3 init ELF loaded from Limine modules with
+  int `0x80` syscalls, a read-only module-backed VFS and a minimal userspace
+  libc. Ring-3 `write`, `exit`, `ticks`, `yield`, `getpid`, `open`, `read` and
+  `close` are implemented.
+- Remaining limits: one address space and one init process, no scheduler or
+  preemptive multitasking, no SMP, networking, writable disks/filesystems,
+  graphics mode or interrupt-driven I/O. Serial output is polled, the VFS is
+  read-only, and user programs must be statically linked x86-64 `ET_EXEC`
+  images.
+- Interrupts are enabled only for the timer self-test and the ring-3 yield
+  path, then disabled again before the permanent debugger workload loop so
+  debugger tests stay deterministic. Exception handlers still print
+  diagnostics and halt; there is no exception resume.
+- Single vCPU under QEMU. TCG is the default and tested configuration; KVM,
+  UEFI and the raw USB image are supported through optional targets, but boot
+  from physical hardware has not been tested and `make usb` never writes a
+  block device. KVM breakpoint/stepping behavior may differ from TCG.
 - KASLR is disabled in `limine.conf`; debugger symbols assume linked ELF
   addresses match runtime addresses (tests verify live bytes against the ELF).
 
 Debugger boundaries:
 
-- No writes to CPU registers or arbitrary memory. Software-breakpoint writes are
-  performed by QEMU's GDB stub (`Z0`/`z0`), not the debugger.
-- No watchpoints, no DWARF variable inspection, no decompilation.
+- Memory and registers are writable while stopped: memory writes use bounded
+  RSP `M` packets and register writes use `P` (with fresh `g` readback). Hardware
+  watchpoints use `Z2`/`Z3`/`Z4` for write/read/access and are limited by the
+  target's available debug slots. Software breakpoints still use `Z0`/`z0`.
+- No decompilation. DWARF variable inspection supports common location
+  expressions and bounded reads only; it does not provide full stack unwinding
+  or call-frame backtraces. Variables that cannot be located or read are shown
+  with an explicit error rather than a fabricated value.
 - No full stack unwinding: the memory panel shows raw memory at real RSP with
   exact symbol-address matches only.
 - Disassembly is linear-sweep and anchored at a function symbol start or the
@@ -322,8 +431,8 @@ Debugger boundaries:
   analysis. Invalid/truncated decoding or a symbol without a size makes the CFG
   incomplete/unavailable with a reason.
 - Registers are decoded from the `g` packet using QEMU's advertised target XML
-  plus its `xi:include` files; the debugger does not use per-register `p`/`P`
-  packets.
+  plus its `xi:include` files; writes use `P`/`G` and are verified against a
+  fresh `g` read.
 
 ## Troubleshooting
 
@@ -358,11 +467,24 @@ Debugger boundaries:
   built successfully. Check the QEMU console output using the manual invocation
   above. `make clean` then `make iso` forces a clean rebuild; `make clean` does
   not remove `.venv` or `third_party`.
-- **KVM:** not needed and not the default. Stick to TCG for deterministic GDB
-  stub behavior and breakpoint stepping.
-- **`make verify` fails at "no rule to make target":** the lead has not wired
-  that target yet, or the selftest target has a different name; align it in the
-  Makefile and `scripts/verify.sh` accepts `selftest` or `run-selftest`.
+- **KVM target fails before booting:** `scripts/check_kvm.sh` requires
+  `/dev/kvm` to be a readable/writable character device and `vmx` or `svm` in
+  `/proc/cpuinfo` (override only for tests with `KVM_DEVICE`/`KVM_CPUINFO`).
+  TCG remains the default; KVM never falls back silently. Use TCG for
+  deterministic debugger breakpoints/stepping.
+- **UEFI target fails:** install OVMF (for example `ovmf` on Arch or Ubuntu), or
+  point the scripts at firmware with `ONYX_OVMF_FIRMWARE` (combined image) or
+  `ONYX_OVMF_CODE` + `ONYX_OVMF_VARS` (split code/variables files).
+  `scripts/find_ovmf.sh` prints the selected firmware.
+- **`make usb` fails:** it requires a built, validated `build/onyx.iso` with a
+  valid hybrid MBR/GPT layout; re-run `make iso`. The output is
+  `build/onyx-usb.img`; review the printed `dd` command before writing any
+  physical device yourself.
+- **`make verify` fails at "no rule to make target":** a required target is
+  missing from the Makefile or the selftest target has a different name; align
+  it in the Makefile (`scripts/verify.sh` accepts `selftest` or `run-selftest`).
+- **CI fails or logs are needed:** GitHub Actions runs `make verify` under TCG
+  with Python 3.12; failed runs upload `build/logs` as an artifact.
 
 ## Development notes
 

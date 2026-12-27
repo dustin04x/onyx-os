@@ -9,11 +9,14 @@ ELF symbol table; nothing is synthesized.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from dataclasses import replace
+import re
 
 from .cfg import CFG, Edge, build_cfg_from_bytes
 from .disasm import DisasmView as RawDisasmView
 from .disasm import build_disasm_view
+from .dwarf import DwarfError, DwarfInfo
 from .registers import RegisterError, RegisterSet
 from .remote import RemoteError
 from .rsp import RSPError, StopReply
@@ -31,6 +34,8 @@ from .view import (
     SnapshotListener,
     SymbolRow,
     UiSnapshot,
+    VariableRow,
+    WatchpointRow,
 )
 
 # Memory panel: bytes read for the default stack view or a user request.
@@ -86,6 +91,13 @@ class Controller:
             self._symbols = SymbolTable.from_elf(self._kernel_path)
         except (OSError, SymbolTableError) as exc:
             self._symbols_error = f"cannot load kernel symbols from {self._kernel_path}: {exc}"
+
+        self._dwarf: DwarfInfo | None = None
+        self._dwarf_error: str | None = None
+        try:
+            self._dwarf = DwarfInfo.from_elf(self._kernel_path)
+        except (OSError, DwarfError) as exc:
+            self._dwarf_error = f"cannot load DWARF from {self._kernel_path}: {exc}"
 
     # ------------------------------------------------------------------
     # Protocol surface
@@ -161,15 +173,11 @@ class Controller:
             if target is None:
                 return
             self._set_snapshot(
-                UiSnapshot(
+                replace(
+                    self._snapshot,
                     state=DebuggerState.RUNNING,
                     status="running",
-                    registers=self._snapshot.registers,
-                    registers_error=self._snapshot.registers_error,
-                    disasm=self._snapshot.disasm,
-                    cfg=self._snapshot.cfg,
-                    symbols=self._snapshot.symbols,
-                    memory=self._snapshot.memory,
+                    error=None,
                     stale=True,
                 )
             )
@@ -267,6 +275,217 @@ class Controller:
             self._memory_request = text
             await self._refresh_stopped_locked(target)
 
+    async def write_memory(
+        self, address: int | str, data: bytes | str
+    ) -> None:
+        """Write bytes to target memory and surface success or a clear error."""
+        if self._snapshot.state is not DebuggerState.STOPPED:
+            return
+        async with self._op_lock:
+            target = self._target
+            if target is None or self._snapshot.state is not DebuggerState.STOPPED:
+                return
+            try:
+                resolved = _resolve_write_address(address, self._symbols)
+                payload = _parse_memory_data(data)
+                if not hasattr(target, "write_memory"):
+                    raise TargetError("target does not support memory writes")
+                await target.write_memory(resolved, payload)
+            except (
+                TargetError,
+                ValueError,
+                RegisterError,
+                RemoteError,
+                RSPError,
+                OSError,
+            ) as exc:
+                self._set_snapshot(
+                    _with_status(self._snapshot, f"memory write failed: {exc}")
+                )
+                return
+            self._memory_request = f"0x{resolved:x}"
+            await self._refresh_stopped_locked(
+                target,
+                status=f"wrote {len(payload)} bytes at 0x{resolved:x}",
+            )
+
+    async def write_memory_text(self, text: str) -> None:
+        """Parse ``<address-or-symbol> <hex bytes>`` from the UI."""
+        try:
+            parts = str(text).strip().split(None, 1)
+            if len(parts) != 2:
+                raise ValueError(
+                    "memory write input must be: <address-or-symbol> <hex bytes>"
+                )
+            address_text, data_text = parts
+            resolved = _resolve_write_address(address_text, self._symbols)
+            payload = _parse_memory_data(data_text)
+        except ValueError as exc:
+            if self._snapshot.state is DebuggerState.STOPPED:
+                self._set_snapshot(
+                    _with_status(self._snapshot, f"memory write failed: {exc}")
+                )
+            return
+        await self.write_memory(resolved, payload)
+
+    async def write_register(self, name: str, value: int | str) -> None:
+        """Write one target register and refresh from the target readback."""
+        if self._snapshot.state is not DebuggerState.STOPPED:
+            return
+        async with self._op_lock:
+            target = self._target
+            if target is None or self._snapshot.state is not DebuggerState.STOPPED:
+                return
+            try:
+                if not isinstance(name, str) or not name:
+                    raise ValueError("register name must be a non-empty string")
+                name = _resolve_register_name(target, name)
+                parsed = _parse_register_value(value)
+                if not hasattr(target, "write_register"):
+                    raise TargetError("target does not support register writes")
+                await target.write_register(name, parsed)
+            except (
+                TargetError,
+                ValueError,
+                RegisterError,
+                RemoteError,
+                RSPError,
+                OSError,
+            ) as exc:
+                self._set_snapshot(
+                    _with_status(self._snapshot, f"register write failed: {exc}")
+                )
+                return
+            await self._refresh_stopped_locked(
+                target, status=f"wrote register {name} = 0x{parsed:x}"
+            )
+
+    async def write_register_text(self, text: str) -> None:
+        """Parse ``<register>=<value>`` from the UI."""
+        try:
+            cleaned = str(text).strip()
+            if "=" in cleaned:
+                name, value_text = cleaned.split("=", 1)
+            else:
+                parts = cleaned.split(None, 1)
+                if len(parts) != 2:
+                    raise ValueError(
+                        "register write input must be: <register>=<value>"
+                    )
+                name, value_text = parts
+            name = name.strip()
+            value_text = value_text.strip()
+            if not name or not value_text:
+                raise ValueError("register write input must include name and value")
+            parsed = _parse_register_value(value_text)
+        except ValueError as exc:
+            if self._snapshot.state is DebuggerState.STOPPED:
+                self._set_snapshot(
+                    _with_status(self._snapshot, f"register write failed: {exc}")
+                )
+            return
+        await self.write_register(name, parsed)
+
+    async def add_watchpoint(
+        self, address: int, kind: str = "write", length: int = 8
+    ) -> None:
+        if self._snapshot.state is not DebuggerState.STOPPED:
+            return
+        async with self._op_lock:
+            target = self._target
+            if target is None or self._snapshot.state is not DebuggerState.STOPPED:
+                return
+            try:
+                if not hasattr(target, "add_watchpoint"):
+                    raise TargetError("target does not support watchpoints")
+                await target.add_watchpoint(address, kind, length)
+            except (
+                TargetError,
+                ValueError,
+                RegisterError,
+                RemoteError,
+                RSPError,
+                OSError,
+            ) as exc:
+                self._set_snapshot(
+                    _with_status(self._snapshot, f"watchpoint update failed: {exc}")
+                )
+                return
+            await self._refresh_stopped_locked(
+                target,
+                status=f"watchpoint set: {kind} at 0x{address:x} ({length} bytes)",
+            )
+
+    async def remove_watchpoint(
+        self, address: int, kind: str = "write"
+    ) -> None:
+        if self._snapshot.state is not DebuggerState.STOPPED:
+            return
+        async with self._op_lock:
+            target = self._target
+            if target is None or self._snapshot.state is not DebuggerState.STOPPED:
+                return
+            try:
+                if not hasattr(target, "remove_watchpoint"):
+                    raise TargetError("target does not support watchpoints")
+                await target.remove_watchpoint(address, kind)
+            except (
+                TargetError,
+                ValueError,
+                RegisterError,
+                RemoteError,
+                RSPError,
+                OSError,
+            ) as exc:
+                self._set_snapshot(
+                    _with_status(self._snapshot, f"watchpoint update failed: {exc}")
+                )
+                return
+            await self._refresh_stopped_locked(
+                target,
+                status=f"watchpoint removed: {kind} at 0x{address:x}",
+            )
+
+    async def toggle_watchpoint(
+        self, address: int, kind: str = "write", length: int = 8
+    ) -> None:
+        if self._snapshot.state is not DebuggerState.STOPPED:
+            return
+        async with self._op_lock:
+            target = self._target
+            if target is None or self._snapshot.state is not DebuggerState.STOPPED:
+                return
+            existing = getattr(target, "watchpoints", ())
+            active = any(
+                wp.address == address and wp.kind == kind for wp in existing
+            )
+            try:
+                if active:
+                    if not hasattr(target, "remove_watchpoint"):
+                        raise TargetError("target does not support watchpoints")
+                    await target.remove_watchpoint(address, kind)
+                    status = f"watchpoint removed: {kind} at 0x{address:x}"
+                else:
+                    if not hasattr(target, "add_watchpoint"):
+                        raise TargetError("target does not support watchpoints")
+                    await target.add_watchpoint(address, kind, length)
+                    status = (
+                        f"watchpoint set: {kind} at 0x{address:x} ({length} bytes)"
+                    )
+            except (
+                TargetError,
+                ValueError,
+                RegisterError,
+                RemoteError,
+                RSPError,
+                OSError,
+            ) as exc:
+                self._set_snapshot(
+                    _with_status(self._snapshot, f"watchpoint update failed: {exc}")
+                )
+                return
+            await self._refresh_stopped_locked(target, status=status)
+
     async def shutdown(self) -> None:
         await self.disconnect()
         self._listener = None
@@ -343,10 +562,14 @@ class Controller:
                 return
             await self._after_stop_locked(target, reply)
 
-    async def _refresh_stopped_locked(self, target: Target) -> None:
+    async def _refresh_stopped_locked(
+        self, target: Target, *, status: str | None = None
+    ) -> None:
         snapshot = await self._build_stopped_snapshot(
             target, self._stop_reply, initial=self._initial_stop
         )
+        if status is not None:
+            snapshot = _with_status(snapshot, status)
         self._set_snapshot(snapshot)
 
     async def _after_stop_locked(self, target: Target, reply: StopReply) -> None:
@@ -425,6 +648,44 @@ class Controller:
                 target, symbols, rsp, self._memory_request
             )
 
+        watchpoint_rows: tuple[WatchpointRow, ...] = ()
+        for watchpoint in getattr(target, "watchpoints", ()):
+            try:
+                watchpoint_rows += (
+                    WatchpointRow(
+                        address=int(watchpoint.address),
+                        kind=str(watchpoint.kind),
+                        length=int(watchpoint.length),
+                    ),
+                )
+            except (AttributeError, TypeError, ValueError):
+                continue
+
+        variable_rows: tuple[VariableRow, ...] = ()
+        variables_error: str | None = None
+        dwarf = self._dwarf
+        if dwarf is not None and rip is not None and regs is not None:
+            try:
+                evaluated = await dwarf.inspect_at(rip, regs, target.read_memory)
+                variable_rows = tuple(
+                    VariableRow(
+                        name=item.name,
+                        type_name=item.type_name,
+                        scope=item.scope,
+                        value=item.value,
+                        address=item.address,
+                        byte_size=item.byte_size,
+                        error=item.error,
+                    )
+                    for item in evaluated
+                )
+            except (DwarfError, TargetError, ValueError, RemoteError, RSPError) as exc:
+                variables_error = f"cannot inspect DWARF variables: {exc}"
+            except Exception as exc:
+                variables_error = f"cannot inspect DWARF variables: {exc}"
+        elif self._dwarf_error is not None:
+            variables_error = self._dwarf_error
+
         return UiSnapshot(
             state=DebuggerState.STOPPED,
             status=_stop_status(reply, rip, initial=initial),
@@ -434,24 +695,16 @@ class Controller:
             cfg=cfg_view,
             symbols=symbols_rows,
             memory=memory_view,
+            watchpoints=watchpoint_rows,
+            variables=variable_rows,
+            variables_error=variables_error,
             error=None,
             stale=False,
         )
 
 
 def _with_status(snapshot: UiSnapshot, status: str) -> UiSnapshot:
-    return UiSnapshot(
-        state=snapshot.state,
-        status=status,
-        registers=snapshot.registers,
-        registers_error=snapshot.registers_error,
-        disasm=snapshot.disasm,
-        cfg=snapshot.cfg,
-        symbols=snapshot.symbols,
-        memory=snapshot.memory,
-        error=snapshot.error,
-        stale=snapshot.stale,
-    )
+    return replace(snapshot, status=status)
 
 
 def _visible_register_names(target: Target, regs: RegisterSet) -> tuple[str, ...]:
@@ -471,6 +724,20 @@ def _stop_status(reply: StopReply | None, rip: int | None, *, initial: bool) -> 
     reason = reply.reason
     if reason == "breakpoint":
         return f"SIGTRAP breakpoint at {where}"
+    if reason in ("watchpoint", "rwatchpoint", "awatchpoint"):
+        field_name = {
+            "watchpoint": "watch",
+            "rwatchpoint": "rwatch",
+            "awatchpoint": "awatch",
+        }[reason]
+        raw_address = reply.fields.get(field_name)
+        watch_where = where
+        if raw_address:
+            try:
+                watch_where = f"0x{int(raw_address, 16):x}"
+            except ValueError:
+                watch_where = where
+        return f"SIGTRAP {reason} at {watch_where}"
     if reason == "paused":
         return f"paused (SIGINT) at {where}"
     if reason == "exited":
@@ -662,6 +929,96 @@ def _edge_target_text(edge: Edge, symbols: SymbolTable) -> str:
         }.get(edge.kind, edge.kind)
         return f"{prefix} 0x{edge.target_address:x}"
     return edge.detail or edge.kind
+
+
+def _resolve_register_name(target: Target, name: str) -> str:
+    """Match a user-entered register name to the target's XML casing."""
+    layout = getattr(target, "layout", None)
+    names = getattr(layout, "names", None)
+    if names is None:
+        return name
+    if name in names:
+        return name
+    matches = [candidate for candidate in names if candidate.casefold() == name.casefold()]
+    if len(matches) == 1:
+        return matches[0]
+    return name
+
+
+def _parse_register_value(value: int | str) -> int:
+    if isinstance(value, bool):
+        raise ValueError("register value must be an integer")
+    if isinstance(value, int):
+        return value
+    if not isinstance(value, str):
+        raise ValueError("register value must be an integer or numeric text")
+    cleaned = value.strip().replace("_", "")
+    if not cleaned:
+        raise ValueError("register value is empty")
+    try:
+        if cleaned.lower().startswith(("0x", "+0x", "-0x")):
+            return int(cleaned, 16)
+        if re.fullmatch(r"[+-]?[0-9]+", cleaned):
+            return int(cleaned, 10)
+        return int(cleaned, 16)
+    except ValueError:
+        raise ValueError(f"cannot parse register value: {value!r}") from None
+
+
+def _parse_memory_data(data: bytes | str) -> bytes:
+    if isinstance(data, (bytes, bytearray, memoryview)):
+        payload = bytes(data)
+        if not payload:
+            raise ValueError("memory data must be non-empty")
+        return payload
+    if not isinstance(data, str):
+        raise ValueError("memory data must be bytes or hexadecimal text")
+    tokens = [token for token in re.split(r"[\s,]+", data.strip()) if token]
+    if not tokens:
+        raise ValueError("memory data must be non-empty")
+    cleaned_parts: list[str] = []
+    for token in tokens:
+        if token.lower().startswith("0x"):
+            token = token[2:]
+        token = token.replace("_", "")
+        if not token or not re.fullmatch(r"[0-9a-fA-F]+", token):
+            raise ValueError(f"invalid hexadecimal memory data: {data!r}")
+        cleaned_parts.append(token)
+    cleaned = "".join(cleaned_parts)
+    if len(cleaned) % 2:
+        raise ValueError("memory data must contain an even number of hex digits")
+    if not cleaned:
+        raise ValueError("memory data must be non-empty")
+    return bytes.fromhex(cleaned)
+
+
+def _resolve_write_address(
+    address: int | str, symbols: SymbolTable | None
+) -> int:
+    if isinstance(address, bool):
+        raise ValueError("memory address must be an integer or address text")
+    if isinstance(address, int):
+        if address < 0 or address >= (1 << 64):
+            raise ValueError("memory address out of 64-bit range")
+        return address
+    if not isinstance(address, str):
+        raise ValueError("memory address must be an integer or address text")
+    cleaned = address.strip()
+    if not cleaned:
+        raise ValueError("memory address is empty")
+    if symbols is not None:
+        symbol = symbols.lookup_name(cleaned)
+        if symbol is not None:
+            return symbol.address
+    try:
+        resolved = int(cleaned, 16)
+    except ValueError:
+        raise ValueError(
+            f"cannot resolve memory address or symbol: {cleaned!r}"
+        ) from None
+    if not (0 <= resolved < (1 << 64)):
+        raise ValueError(f"address out of 64-bit range: {cleaned!r}")
+    return resolved
 
 
 def _resolve_memory_request(

@@ -52,6 +52,10 @@ USER_LDFLAGS := -nostdlib -static -no-pie \
 GDB_HOST ?= 127.0.0.1
 GDB_PORT ?= 1234
 PYTHON ?= .venv/bin/python
+# TCG stays the deterministic default; pass QEMU_ACCEL=kvm or use the *-kvm
+# targets for optional KVM acceleration (validated up front, no silent fallback).
+QEMU_ACCEL ?= tcg,thread=single
+USB_IMG := $(BUILD_DIR)/onyx-usb.img
 export GDB_HOST GDB_PORT ISO
 
 SELFTEST_UD_DIR := $(BUILD_DIR)/selftest-ud
@@ -63,18 +67,31 @@ SELFTEST_GP_OBJS := $(patsubst kernel/src/%.S,$(SELFTEST_GP_DIR)/obj/%.o,$(KERNE
 
 LIMINE_FILES := $(addprefix $(LIMINE_DIR)/,BOOTX64.EFI limine-bios.sys limine-bios-cd.bin limine-uefi-cd.bin)
 
-.PHONY: all iso run-serial run-debug debugger debug selftest run-selftest test test-integration verify clean
+.PHONY: all iso usb run-serial run-serial-kvm run-serial-uefi run-debug run-debug-kvm \
+	debugger debug debug-kvm selftest run-selftest test test-integration verify clean
 
 all: iso
 
 iso: $(ISO)
 
+# Raw hybrid BIOS/UEFI image suitable for writing to a USB device/disk.
+usb: $(USB_IMG)
+
 run-serial: $(ISO)
-	sh scripts/run_serial.sh "$(ISO)" "$(LOG_DIR)/serial.log" "serial boot OK" 4
+	QEMU_ACCEL="$(QEMU_ACCEL)" sh scripts/run_serial.sh "$(ISO)" "$(LOG_DIR)/serial.log" "serial boot OK" 4
+
+run-serial-kvm: $(ISO)
+	QEMU_ACCEL=kvm sh scripts/run_serial.sh "$(ISO)" "$(LOG_DIR)/serial-kvm.log" "serial boot OK" 4
+
+run-serial-uefi: $(ISO)
+	ONYX_BOOT_MODE=uefi QEMU_ACCEL="$(QEMU_ACCEL)" sh scripts/run_serial.sh "$(ISO)" "$(LOG_DIR)/serial-uefi.log" "serial boot OK" 4
 
 # Foreground QEMU with a loopback-only GDB stub by default; run `make debugger` separately.
 run-debug: $(ISO)
-	sh scripts/run_qemu_debug.sh
+	QEMU_ACCEL="$(QEMU_ACCEL)" sh scripts/run_qemu_debug.sh
+
+run-debug-kvm: $(ISO)
+	QEMU_ACCEL=kvm sh scripts/run_qemu_debug.sh
 
 debugger: $(KERNEL_ELF)
 	PYTHONPATH=debugger $(PYTHON) -m baremetal_onyx --kernel "$(KERNEL_ELF)" \
@@ -82,7 +99,11 @@ debugger: $(KERNEL_ELF)
 
 # One-command wrapper: boot QEMU, run the TUI, clean up QEMU on exit.
 debug: $(ISO) $(KERNEL_ELF)
-	PYTHON="$(PYTHON)" sh scripts/run_debug.sh "$(ISO)" "$(KERNEL_ELF)" \
+	QEMU_ACCEL="$(QEMU_ACCEL)" PYTHON="$(PYTHON)" sh scripts/run_debug.sh "$(ISO)" "$(KERNEL_ELF)" \
+		"$(GDB_HOST)" "$(GDB_PORT)"
+
+debug-kvm: $(ISO) $(KERNEL_ELF)
+	QEMU_ACCEL=kvm PYTHON="$(PYTHON)" sh scripts/run_debug.sh "$(ISO)" "$(KERNEL_ELF)" \
 		"$(GDB_HOST)" "$(GDB_PORT)"
 
 $(LIMINE_TOOL): $(LIMINE_DIR)/limine.c $(LIMINE_DIR)/limine-bios-hdd.h $(LIMINE_DIR)/Makefile scripts/verify_limine.sh
@@ -117,6 +138,9 @@ $(ISO): $(KERNEL_ELF) $(USER_ELF) kernel/limine.conf user/hello.txt scripts/make
 	BUILD_DIR="$(BUILD_DIR)" ISO="$(ISO)" KERNEL_ELF="$(KERNEL_ELF)" \
 		USER_ELF="$(USER_ELF)" HELLO_TXT="user/hello.txt" \
 		LIMINE_DIR="$(LIMINE_DIR)" sh scripts/make_iso.sh
+
+$(USB_IMG): $(ISO) scripts/make_usb.sh
+	ISO="$(ISO)" USB_IMG="$(USB_IMG)" sh scripts/make_usb.sh
 
 # Exception selftest images live under their own directories and never touch
 # build/kernel.elf, build/onyx.iso, or the normal object/map files.

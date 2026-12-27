@@ -21,6 +21,8 @@ from .panels import (
     RegistersPanel,
     StatusPanel,
     SymbolsPanel,
+    VariablesPanel,
+    WatchpointsPanel,
 )
 from ..view import ControllerProtocol, DebuggerState, DisasmView, UiSnapshot
 
@@ -37,6 +39,9 @@ class OnyxApp(App[None]):
         Binding("f2,b", "breakpoint", "Breakpoint", key_display="F2/b"),
         Binding("f4,r", "reconnect", "Reconnect", key_display="F4/r"),
         Binding("m", "memory_input", "Memory", key_display="m"),
+        Binding("w", "write_memory", "Write mem", key_display="w"),
+        Binding("v", "write_register", "Write reg", key_display="v"),
+        Binding("t", "watchpoint", "Watch", key_display="t"),
         Binding("up", "cursor_up", "Up", show=False),
         Binding("down", "cursor_down", "Down", show=False),
         Binding("1", "panel(1)", "Disassembly", show=False),
@@ -44,6 +49,8 @@ class OnyxApp(App[None]):
         Binding("3", "panel(3)", "Registers", show=False),
         Binding("4", "panel(4)", "Symbols", show=False),
         Binding("5", "panel(5)", "Memory", show=False),
+        Binding("6", "panel(6)", "Variables", show=False),
+        Binding("7", "panel(7)", "Watchpoints", show=False),
         Binding("tab", "next_panel", "Next panel", show=False),
         Binding("q", "quit", "Quit", key_display="q"),
         Binding("h", "return_rip", "Return to RIP", show=False),
@@ -67,9 +74,19 @@ class OnyxApp(App[None]):
             with Vertical(id="side-column"):
                 yield CfgPanel(id="cfg")
                 yield RegistersPanel(id="registers")
+                yield VariablesPanel(id="variables")
+                yield WatchpointsPanel(id="watchpoints")
                 yield SymbolsPanel(id="symbols")
                 yield MemoryPanel(id="memory")
                 yield MemoryInput(id="memory-input", placeholder="address or symbol")
+                yield MemoryInput(
+                    id="write-input",
+                    placeholder="memory write: address-or-symbol hex bytes",
+                )
+                yield MemoryInput(
+                    id="register-input",
+                    placeholder="register write: name=value",
+                )
         yield Footer()
 
     def on_mount(self) -> None:
@@ -103,6 +120,8 @@ class OnyxApp(App[None]):
         self.query_one("#registers", RegistersPanel).update_snapshot(snapshot)
         self.query_one("#symbols", SymbolsPanel).update_snapshot(snapshot)
         self.query_one("#memory", MemoryPanel).update_snapshot(snapshot)
+        self.query_one("#variables", VariablesPanel).update_snapshot(snapshot)
+        self.query_one("#watchpoints", WatchpointsPanel).update_snapshot(snapshot)
 
         self._apply_responsive_layout()
 
@@ -113,7 +132,15 @@ class OnyxApp(App[None]):
         narrow = self.size.width < 100
         wide = self.query_one("#wide-layout", Horizontal)
         wide.classes = "narrow" if narrow else "wide"
-        ids = ["disassembly", "cfg", "registers", "symbols", "memory"]
+        ids = [
+            "disassembly",
+            "cfg",
+            "registers",
+            "symbols",
+            "memory",
+            "variables",
+            "watchpoints",
+        ]
         for index, panel_id in enumerate(ids, start=1):
             panel = self.query_one(f"#{panel_id}")
             panel.display = (not narrow) or index == self.active_panel
@@ -134,6 +161,9 @@ class OnyxApp(App[None]):
             "cursor_down",
             "return_rip",
             "memory_input",
+            "write_memory",
+            "write_register",
+            "watchpoint",
         ):
             return state is DebuggerState.STOPPED
         if action == "pause":
@@ -202,7 +232,33 @@ class OnyxApp(App[None]):
     async def action_memory_input(self) -> None:
         if self.controller.snapshot.state is not DebuggerState.STOPPED:
             return
-        widget = self.query_one("#memory-input", MemoryInput)
+        self._open_input("#memory-input")
+
+    async def action_write_memory(self) -> None:
+        if self.controller.snapshot.state is not DebuggerState.STOPPED:
+            return
+        self._open_input("#write-input")
+
+    async def action_write_register(self) -> None:
+        if self.controller.snapshot.state is not DebuggerState.STOPPED:
+            return
+        self._open_input("#register-input")
+
+    async def action_watchpoint(self) -> None:
+        snapshot = self.controller.snapshot
+        disasm = snapshot.disasm
+        if snapshot.state is not DebuggerState.STOPPED or disasm is None:
+            return
+        address = disasm.cursor_address
+        if address is None:
+            return
+        toggle = getattr(self.controller, "toggle_watchpoint", None)
+        if toggle is not None:
+            await toggle(address)
+
+    def _open_input(self, selector: str) -> None:
+        self._close_inputs()
+        widget = self.query_one(selector, MemoryInput)
         widget.display = True
         widget.focus()
 
@@ -215,27 +271,42 @@ class OnyxApp(App[None]):
             self.set_focus(None)
 
     async def action_next_panel(self) -> None:
-        await self.action_panel(self.active_panel % 5 + 1)
+        await self.action_panel(self.active_panel % 7 + 1)
 
     async def action_quit(self) -> None:
         await self.controller.shutdown()
         self.exit()
 
     async def on_input_submitted(self, event: Input.Submitted) -> None:
-        if event.input.id != "memory-input":
+        widget_id = event.input.id
+        if widget_id not in ("memory-input", "write-input", "register-input"):
             return
         event.stop()
         text = event.value.strip()
-        self._close_memory_input()
-        if text:
+        self._close_inputs()
+        if not text:
+            return
+        if widget_id == "memory-input":
             await self.controller.set_memory_address(text)
+        elif widget_id == "write-input":
+            write_memory = getattr(self.controller, "write_memory_text", None)
+            if write_memory is not None:
+                await write_memory(text)
+        else:
+            write_register = getattr(self.controller, "write_register_text", None)
+            if write_register is not None:
+                await write_register(text)
 
     def on_memory_input_cancelled(self, event: MemoryInput.Cancelled) -> None:
         event.stop()
-        self._close_memory_input()
+        self._close_inputs()
+
+    def _close_inputs(self) -> None:
+        for selector in ("#memory-input", "#write-input", "#register-input"):
+            widget = self.query_one(selector, MemoryInput)
+            widget.value = ""
+            widget.display = False
+        self.set_focus(None)
 
     def _close_memory_input(self) -> None:
-        widget = self.query_one("#memory-input", MemoryInput)
-        widget.value = ""
-        widget.display = False
-        self.set_focus(None)
+        self._close_inputs()

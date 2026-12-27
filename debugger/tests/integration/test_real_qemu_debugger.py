@@ -16,6 +16,7 @@ import pytest
 
 from baremetal_onyx.cfg import build_cfg_from_bytes
 from baremetal_onyx.controller import Controller
+from baremetal_onyx.dwarf import DwarfInfo
 from baremetal_onyx.symbols import SymbolTable
 from baremetal_onyx.target import Target, TargetState
 from baremetal_onyx.ui.app import OnyxApp
@@ -53,6 +54,18 @@ def elf_bytes_at(address: int, length: int) -> bytes:
     raise AssertionError(
         f"ELF range 0x{address:x}+{length} is not backed by file bytes"
     )
+
+
+def elf_symbol_address(name: str) -> tuple[int, int]:
+    """Read a data symbol's address and size from the built kernel ELF."""
+    with KERNEL_ELF.open("rb") as stream:
+        elf = ELFFile(stream)
+        symtab = elf.get_section_by_name(".symtab")
+        assert symtab is not None, "kernel ELF has no .symtab"
+        for entry in symtab.iter_symbols():
+            if entry.name == name:
+                return int(entry["st_value"]), int(entry["st_size"])
+    raise AssertionError(f"ELF symbol {name!r} not found")
 
 
 def register_value(snapshot: UiSnapshot, name: str) -> int:
@@ -447,6 +460,215 @@ async def test_live_cfg_for_test_function_and_workload_loop_follows_rip(
         await controller.toggle_breakpoint(loop_block.start)
     finally:
         await controller.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_live_memory_and_register_writes_restore_and_dwarf_variables(
+    booted_target,
+) -> None:
+    sink_address, sink_size = elf_symbol_address("workload_sink")
+    counter_address, counter_size = elf_symbol_address("workload_counter")
+    assert sink_size == 4 and counter_size == 8
+
+    target = await Target.connect(
+        booted_target.host, booted_target.port, timeout=5.0
+    )
+    try:
+        original_sink = await target.read_memory(sink_address, sink_size)
+        marker_sink = bytes(byte ^ 0xFF for byte in original_sink)
+        assert marker_sink != original_sink
+        restored_memory = False
+        try:
+            await target.write_memory(sink_address, marker_sink)
+            assert await target.read_memory(sink_address, sink_size) == marker_sink
+            await target.write_memory(sink_address, original_sink)
+            restored_memory = True
+            assert await target.read_memory(sink_address, sink_size) == original_sink
+        finally:
+            if not restored_memory and target.state is TargetState.STOPPED:
+                await target.write_memory(sink_address, original_sink)
+
+        registers = target.registers
+        assert registers is not None
+        original_rax = registers["rax"]
+        original_r10 = registers["r10"]
+        marker_rax = original_rax ^ 0x5A5A5A5A5A5A5A5A
+        marker_r10 = original_r10 ^ 0xA5A5A5A5A5A5A5A5
+        restored_registers = False
+        try:
+            await target.write_register("rax", marker_rax)
+            assert target.registers is not None
+            assert target.registers["rax"] == marker_rax
+
+            await target.write_registers({"rax": marker_rax, "r10": marker_r10})
+            assert target.registers["rax"] == marker_rax
+            assert target.registers["r10"] == marker_r10
+
+            await target.write_registers({"rax": original_rax, "r10": original_r10})
+            restored_registers = True
+            assert target.registers["rax"] == original_rax
+            assert target.registers["r10"] == original_r10
+        finally:
+            if not restored_registers and target.state is TargetState.STOPPED:
+                await target.write_registers({"rax": original_rax, "r10": original_r10})
+
+        original_counter = await target.read_memory(counter_address, counter_size)
+        dwarf = DwarfInfo.from_elf(KERNEL_ELF)
+        live_registers = target.registers
+        assert live_registers is not None
+        evaluated = await dwarf.inspect_at(
+            live_registers.rip, live_registers, target.read_memory
+        )
+        by_name = {variable.name: variable for variable in evaluated}
+
+        sink = by_name["workload_sink"]
+        assert sink.error is None
+        assert sink.address == sink_address
+        assert sink.byte_size == sink_size
+        assert sink.scope == "global"
+        assert sink.value is not None
+        assert int(sink.value) == int.from_bytes(
+            original_sink, "little", signed=True
+        )
+
+        counter = by_name["workload_counter"]
+        assert counter.error is None
+        assert counter.address == counter_address
+        assert counter.byte_size == counter_size
+        assert counter.value is not None
+        assert int(counter.value) == int.from_bytes(
+            original_counter, "little", signed=False
+        )
+    finally:
+        await target.detach()
+
+
+@pytest.mark.asyncio
+async def test_live_controller_writes_watchpoint_and_variable_snapshot(
+    booted_target,
+) -> None:
+    sink_address, sink_size = elf_symbol_address("workload_sink")
+    assert sink_size == 4
+    counter_address, counter_size = elf_symbol_address("workload_counter")
+    assert counter_size == 8
+
+    controller = Controller(
+        str(KERNEL_ELF), booted_target.host, booted_target.port, timeout=5.0
+    )
+    await controller.connect()
+    memory_restored = False
+    register_restored = False
+    original_rax: int | None = None
+    original_sink: bytes | None = None
+    try:
+        snapshot = controller.snapshot
+        assert snapshot.state is DebuggerState.STOPPED
+        assert snapshot.variables_error is None
+        sink_row = next(
+            row for row in snapshot.variables if row.name == "workload_sink"
+        )
+        assert sink_row.error is None
+        assert sink_row.address == sink_address
+        assert sink_row.byte_size == sink_size
+        assert sink_row.value is not None
+        original_sink = int(sink_row.value).to_bytes(
+            sink_size, "little", signed=True
+        )
+        marker_sink = bytes(byte ^ 0x3C for byte in original_sink)
+        assert marker_sink != original_sink
+
+        await controller.write_memory(sink_address, marker_sink)
+        assert controller.snapshot.status == (
+            f"wrote {sink_size} bytes at 0x{sink_address:x}"
+        )
+        sink_row = next(
+            row
+            for row in controller.snapshot.variables
+            if row.name == "workload_sink"
+        )
+        assert sink_row.value == str(
+            int.from_bytes(marker_sink, "little", signed=True)
+        )
+        await controller.write_memory(sink_address, original_sink)
+        memory_restored = True
+        assert controller.snapshot.status == (
+            f"wrote {sink_size} bytes at 0x{sink_address:x}"
+        )
+        sink_row = next(
+            row
+            for row in controller.snapshot.variables
+            if row.name == "workload_sink"
+        )
+        assert sink_row.value == str(
+            int.from_bytes(original_sink, "little", signed=True)
+        )
+
+        original_rax = register_value(controller.snapshot, "RAX")
+        marker_rax = original_rax ^ 0x0F0F0F0F0F0F0F0F
+        await controller.write_register("rax", marker_rax)
+        assert controller.snapshot.status == (
+            f"wrote register rax = 0x{marker_rax:x}"
+        )
+        assert register_value(controller.snapshot, "RAX") == marker_rax
+        await controller.write_register("rax", original_rax)
+        register_restored = True
+        assert controller.snapshot.status == (
+            f"wrote register rax = 0x{original_rax:x}"
+        )
+        assert register_value(controller.snapshot, "RAX") == original_rax
+
+        await controller.toggle_watchpoint(sink_address, "write", sink_size)
+        snapshot = controller.snapshot
+        assert snapshot.status == (
+            f"watchpoint set: write at 0x{sink_address:x} ({sink_size} bytes)"
+        )
+        assert [
+            (row.address, row.kind, row.length) for row in snapshot.watchpoints
+        ] == [(sink_address, "write", sink_size)]
+
+        await controller.continue_()
+        stopped = await wait_for(
+            WaitForStop(controller, status_contains="watchpoint"),
+            what="hardware watchpoint stop",
+        )
+        assert stopped.state is DebuggerState.STOPPED
+        assert stopped.status == (
+            f"SIGTRAP watchpoint at 0x{sink_address:x}"
+        )
+        assert [
+            (row.address, row.kind, row.length) for row in stopped.watchpoints
+        ] == [(sink_address, "write", sink_size)]
+        counter_row = next(
+            row for row in stopped.variables if row.name == "workload_counter"
+        )
+        assert counter_row.error is None
+        assert counter_row.value is not None
+        assert counter_address == counter_row.address
+        live_counter = await controller._target.read_memory(
+            counter_address, counter_size
+        )
+        assert int(counter_row.value) == int.from_bytes(
+            live_counter, "little", signed=False
+        )
+
+        await controller.toggle_watchpoint(sink_address, "write", sink_size)
+        assert controller.snapshot.status == (
+            f"watchpoint removed: write at 0x{sink_address:x}"
+        )
+        assert controller.snapshot.watchpoints == ()
+    finally:
+        try:
+            if controller.snapshot.state is DebuggerState.STOPPED:
+                if not memory_restored and original_sink is not None:
+                    await controller.write_memory(sink_address, original_sink)
+                if not register_restored and original_rax is not None:
+                    await controller.write_register("rax", original_rax)
+                if any(
+                    row.address == sink_address for row in controller.snapshot.watchpoints
+                ):
+                    await controller.remove_watchpoint(sink_address, "write")
+        finally:
+            await controller.shutdown()
 
 
 @pytest.mark.asyncio

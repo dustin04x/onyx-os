@@ -8,8 +8,11 @@ from baremetal_onyx.registers import (
     RegisterSet,
     RegisterSpec,
     decode_registers,
+    encode_register_value,
+    encode_registers,
     fetch_register_layout,
     parse_target_xml,
+    replace_register_bytes,
 )
 
 
@@ -263,3 +266,58 @@ async def test_fetch_layout_rejects_include_cycle_and_missing_nested_href() -> N
     bad_root = Remote({"target.xml": b"<target>"})
     with pytest.raises(RegisterError, match="invalid target XML in target.xml"):
         await fetch_register_layout(bad_root)
+
+
+def test_encode_register_value_and_blob_helpers_use_target_byte_order() -> None:
+    layout = RegisterLayout(
+        (
+            RegisterSpec("rax", 64, 0),
+            RegisterSpec("rip", 64, 8),
+            RegisterSpec("eflags", 32, 16),
+        )
+    )
+    assert encode_register_value(layout.spec("rax"), 0x1122334455667788) == (
+        b"\x88\x77\x66\x55\x44\x33\x22\x11"
+    )
+    assert encode_register_value(layout.spec("eflags"), 0x46) == b"\x46\x00\x00\x00"
+
+    base = RegisterSet({"rax": 1, "rip": 2, "eflags": 3})
+    blob = encode_registers(layout, {"rip": 0x99}, base=base)
+    assert blob == (
+        (1).to_bytes(8, "little")
+        + (0x99).to_bytes(8, "little")
+        + (3).to_bytes(4, "little")
+    )
+    assert encode_registers(
+        layout, {"rax": 1, "rip": 0x99, "eflags": 3}
+    ) == blob
+
+    replaced = replace_register_bytes(layout, blob, "rip", 0xAABB)
+    assert replaced[8:16] == (0xAABB).to_bytes(8, "little")
+    assert replaced[:8] == blob[:8]
+    assert replaced[16:] == blob[16:]
+
+
+def test_register_encoding_rejects_bad_values_and_missing_registers() -> None:
+    layout = RegisterLayout((RegisterSpec("rax", 64, 0), RegisterSpec("rip", 64, 8)))
+    with pytest.raises(RegisterError, match="does not fit"):
+        encode_register_value(layout.spec("rax"), 1 << 64)
+    with pytest.raises(RegisterError, match="does not fit"):
+        encode_register_value(layout.spec("rax"), -1)
+    with pytest.raises(RegisterError, match="integer"):
+        encode_register_value(layout.spec("rax"), True)
+    with pytest.raises(RegisterError, match="no register"):
+        layout.spec("missing")
+    with pytest.raises(RegisterError, match="no register"):
+        layout.index_of("missing")
+    assert layout.index_of("rip") == 1
+    with pytest.raises(RegisterError, match="missing value"):
+        encode_registers(layout, {"rax": 1})
+    with pytest.raises(RegisterError, match="no register"):
+        encode_registers(layout, {"nope": 1})
+    with pytest.raises(RegisterError, match="string"):
+        encode_registers(layout, {123: 1})  # type: ignore[dict-item]
+    with pytest.raises(RegisterError, match="mapping"):
+        encode_registers(layout, [(("rax", 1))])  # type: ignore[arg-type]
+    with pytest.raises(RegisterError, match="length mismatch"):
+        replace_register_bytes(layout, b"00", "rax", 1)

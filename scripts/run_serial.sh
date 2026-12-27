@@ -3,12 +3,22 @@
 # log, print it, and succeed only if the required marker appears.
 #
 # Usage: run_serial.sh <iso> <log> <required-marker> [timeout-seconds]
+#
+# Environment:
+#   QEMU_ACCEL      QEMU -accel value (default: tcg,thread=single; kvm is
+#                   validated up front and fails if KVM is unavailable)
+#   ONYX_BOOT_MODE  bios (default) or uefi (uses OVMF firmware found by
+#                   scripts/find_ovmf.sh; explicit override via ONYX_OVMF_*)
 set -eu
 
 ISO=${1:?usage: run_serial.sh <iso> <log> <required-marker> [timeout-seconds]}
 LOG=${2:?usage: run_serial.sh <iso> <log> <required-marker> [timeout-seconds]}
 MARKER=${3:?usage: run_serial.sh <iso> <log> <required-marker> [timeout-seconds]}
 TIMEOUT=${4:-4}
+QEMU_ACCEL=${QEMU_ACCEL:-tcg,thread=single}
+BOOT_MODE=${ONYX_BOOT_MODE:-bios}
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 # Validate TIMEOUT is a positive decimal integer (blocks option injection into
 # `timeout` and the shell arithmetic test below).
@@ -19,6 +29,12 @@ if [ "$TIMEOUT" -lt 1 ]; then
     echo "run_serial.sh: invalid timeout: $TIMEOUT (must be a positive integer)" >&2
     exit 1
 fi
+
+case "$BOOT_MODE" in
+    bios|uefi) ;;
+    *) echo "run_serial.sh: invalid ONYX_BOOT_MODE: $BOOT_MODE (allowed: bios, uefi)" >&2; exit 1 ;;
+esac
+sh "$SCRIPT_DIR/qemu_accel.sh" "$QEMU_ACCEL" || exit 1
 
 # Keep the serial log inside build/ so rm -f cannot remove an arbitrary file.
 case "$LOG" in
@@ -54,15 +70,64 @@ esac
 LOG="$LOG_PARENT/$(basename "$LOG")"
 rm -f "$LOG"
 
+FW_MODE=
+FW_PATH=
+FW_CODE=
+FW_VARS=
+FW_VARS_COPY=
+if [ "$BOOT_MODE" = uefi ]; then
+    FW_SPEC=$(sh "$SCRIPT_DIR/find_ovmf.sh") || {
+        echo "run_serial.sh: UEFI boot requested but OVMF firmware is unavailable (install 'ovmf', set ONYX_OVMF_FIRMWARE, or use BIOS boot via make run-serial)" >&2
+        exit 1
+    }
+    FW_MODE=${FW_SPEC%% *}
+    FW_REST=${FW_SPEC#* }
+    case "$FW_MODE" in
+        bios)
+            FW_PATH=$FW_REST
+            ;;
+        pflash)
+            FW_CODE=${FW_REST%% *}
+            FW_VARS=${FW_REST#* }
+            FW_VARS_COPY="$LOG_PARENT/ovmf-vars.fd"
+            cp "$FW_VARS" "$FW_VARS_COPY" || {
+                echo "run_serial.sh: cannot copy OVMF vars template: $FW_VARS" >&2
+                exit 1
+            }
+            ;;
+        *)
+            echo "run_serial.sh: unexpected firmware specification from find_ovmf.sh: $FW_SPEC" >&2
+            exit 1
+            ;;
+    esac
+fi
+
 # QEMU is run in the foreground under `timeout`: timeout terminates it after
 # the deadline (serial keeps logging because the kernel loops forever), and
 # -k 1 sends SIGKILL if it somehow does not exit, so no QEMU remains.
 set +e
-timeout -k 1 "$TIMEOUT" qemu-system-x86_64 \
-    -M q35 -m 128M -display none -monitor none -nic none \
-    -no-reboot -boot d -cdrom "$ISO" \
-    -accel tcg,thread=single -serial "file:$LOG" >/dev/null 2>&1
-rc=$?
+if [ "$BOOT_MODE" = uefi ]; then
+    if [ "$FW_MODE" = bios ]; then
+        timeout -k 1 "$TIMEOUT" qemu-system-x86_64 \
+            -M q35 -m 128M -display none -monitor none -nic none \
+            -no-reboot -boot d -cdrom "$ISO" -bios "$FW_PATH" \
+            -accel "$QEMU_ACCEL" -serial "file:$LOG" >/dev/null 2>&1
+    else
+        timeout -k 1 "$TIMEOUT" qemu-system-x86_64 \
+            -M q35 -m 128M -display none -monitor none -nic none \
+            -no-reboot -boot d -cdrom "$ISO" \
+            -drive "if=pflash,format=raw,readonly=on,file=$FW_CODE" \
+            -drive "if=pflash,format=raw,file=$FW_VARS_COPY" \
+            -accel "$QEMU_ACCEL" -serial "file:$LOG" >/dev/null 2>&1
+    fi
+    rc=$?
+else
+    timeout -k 1 "$TIMEOUT" qemu-system-x86_64 \
+        -M q35 -m 128M -display none -monitor none -nic none \
+        -no-reboot -boot d -cdrom "$ISO" \
+        -accel "$QEMU_ACCEL" -serial "file:$LOG" >/dev/null 2>&1
+    rc=$?
+fi
 set -e
 
 # 124 = timeout expired (expected: the kernel halts/loops forever).

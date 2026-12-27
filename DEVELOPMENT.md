@@ -1,20 +1,22 @@
 # BAREMETAL: ONYX — Development Plan and Status
 
-**Plan revision:** 2 (2026-12-24)
-**Status:** M0–M8 complete. Post-M8 production-readiness audit complete (see status log).
+**Plan revision:** 3 (2026-12-27)
+**Status:** M0–M8 and expansion Phases 0–8 complete (see status log).
 
-BAREMETAL: ONYX is a small freestanding x86-64 kernel that boots under QEMU via Limine, plus a
-separate Linux host debugger with a radare2-visual-style terminal interface. The debugger
-talks to QEMU's GDB stub directly and shows only data actually read from the target.
+BAREMETAL: ONYX is a small freestanding x86-64 kernel that boots under QEMU via Limine, together
+with a ring-3 init process and a separate Linux host debugger with a radare2-visual-style
+terminal interface. The debugger talks to QEMU's GDB stub directly and shows only data actually
+read from the target.
 
-This revision replaces the first planner draft. The main corrections are listed in
-"Changes from the first plan" below.
+Revision 2 replaced the first planner draft with the M0–M8 baseline. Revision 3 preserves that
+baseline and records the completed expansion phases that follow it. The main corrections and
+extensions are listed in "Changes from the first plan" below.
 
 ---
 
 ## 1. Scope and constraints
 
-### Definition of done for the first usable release
+### Definition of done for the first usable release (M0–M8)
 
 From a clean checkout, the user can:
 
@@ -26,24 +28,44 @@ From a clean checkout, the user can:
 6. Single-step and see RIP and the disassembly move.
 7. Detach, reconnect, and see a useful control-flow graph for the test workload.
 
+### Extension definition of done (Phases 0–8)
+
+1. Boot paging and allocate physical pages; boot log confirms paging is enabled.
+2. Remap the PIC, run a 100 Hz PIT timer and pass a timer IRQ self-check.
+3. Load and run a ring-3 init ELF from Limine modules, with int `0x80` syscalls, a
+   read-only VFS and a minimal userspace libc; boot log reports init status 42.
+4. From the debugger, write memory/registers, set hardware watchpoints and inspect
+   DWARF variables at the live RIP without fabricating target data.
+5. Provide optional KVM and UEFI boot checks, a validated raw hybrid USB image target,
+   hardened `make verify`, and CI running `make verify` under TCG.
+6. Documentation, tests and final verification all reflect the implemented state.
+
 ### In scope
 
-- Limine higher-half x86-64 kernel in C and GNU assembly.
-- Polled COM1 serial output.
-- Kernel-owned GDT, TSS and IDT; exception diagnostics; `#DF` on a dedicated IST stack.
-- Limine boot information: bootloader version, memory map summary, HHDM offset.
-- A small, permanently looping test workload with recognizable function symbols.
-- Direct GDB Remote Serial Protocol client in Python (no GDB subprocess).
-- Capstone x86-64 disassembly and a limited intraprocedural CFG.
-- Textual TUI with disassembly, CFG, registers, symbols and memory panels.
+- Limine higher-half x86-64 kernel in C and GNU assembly, with the original
+  single-RWE-segment linker and request constraints.
+- Polled COM1 serial output; kernel-owned GDT, TSS and IDT; exception diagnostics;
+  `#DF` on a dedicated IST1 stack; Limine boot information.
+- 4-level paging, kernel page tables, 2 MiB huge-page HHDM mapping and a physical
+  page allocator; remapped 8259 PIC, PIT timer at 100 Hz and a syscall gate.
+- Single ring-3 init ELF loaded from Limine modules, user page mappings and stack,
+  int `0x80` syscalls, read-only module-backed VFS and minimal userspace libc.
+- A small, permanently looping kernel test workload with recognizable function symbols.
+- Direct GDB Remote Serial Protocol client in Python (no GDB subprocess), including
+  target XML/register decode, memory/register writes, software breakpoints and
+  hardware watchpoints.
+- Capstone x86-64 disassembly, limited intraprocedural CFG and DWARF variable inspection.
+- Textual TUI with disassembly, CFG, registers, symbols, memory, variables and
+  watchpoints panels.
+- Optional KVM acceleration, UEFI firmware boot, raw USB image generation, CI and
+  comprehensive verification.
 
 ### Explicitly out of scope
 
-Paging setup, ring 3, syscalls, scheduling, timers, interrupt-driven I/O, SMP,
-networking, disks/filesystems, libc, graphics mode. The debugger will not write CPU
-registers or arbitrary memory (QEMU handles software-breakpoint writes internally),
-nor implement watchpoints, DWARF variables, full stack unwinding, jump-table recovery,
-or decompilation.
+SMP, preemptive scheduling, multitasking beyond the single init process, interrupt-driven
+I/O, networking, writable disks/filesystems, graphics mode, physical-hardware
+validation, full stack unwinding, jump-table recovery and decompilation. The debugger
+does not fabricate data for unsupported DWARF expressions or unreadable target state.
 
 ### Engineering rules
 
@@ -61,12 +83,14 @@ requirement. Shell examples in documentation must work in Fish; scripts are POSI
    register order in QEMU's target XML puts RIP at a different position. QEMU's `g`
    packet follows the order of the registers advertised by target XML. The debugger
    will fetch the XML (including its `xi:include` file), compute each register's offset,
-   and decode the `g` blob using that layout. No register writes are needed. Live tests
-   must confirm the decoded RIP by matching disassembly and memory bytes at that address.
-2. **Less unnecessary kernel machinery.** Interrupts stay disabled throughout the
-   kernel's life, so the legacy PIC is left masked and is not remapped. Exception
-   handlers print a register/return-frame dump and halt; there is no exception-resume
-   path. The TSS still exists because `#DF` uses IST1.
+   and decode the `g` blob using that layout. For the M0–M8 baseline no register
+   writes were needed; Phase 5 later added `P`/`G` writes with `g` readback (item 14).
+   Live tests must confirm the decoded RIP by matching disassembly and memory bytes at
+   that address.
+2. **Baseline kernel machinery.** For M0–M8 interrupts stayed disabled and the PIC was
+   left masked and not remapped; exception handlers printed a register/return-frame
+   dump and halted, with no exception-resume path. Phase 1 later remaps the PIC and
+   enables the PIT timer (items 11–13), while exception handling remains fatal-only.
 3. **Correct Limine v12 details.** Memory-map entries are reached through an array of
    pointers (`response->entries[i]`, each with `base`, `length`, `type`). Limine request
    markers and requests live in dedicated linker sections between the start/end markers.
@@ -95,12 +119,13 @@ requirement. Shell examples in documentation must work in Fish; scripts are POSI
    `debugger/baremetal_onyx/` for the Python package and
    `debugger/tests/{unit,integration}/` for tests. There is no duplicate root `tests/`
    or second package name.
-8. **UI specifics that matter in a terminal.** Five panels (the four requested plus a
-   memory panel). Wide terminals show all five; narrow terminals show one active panel
-   at a time with numbered panel shortcuts. A disassembly cursor is distinct from the
-   real-RIP highlight. Running state is visibly stale; disconnected state clears target
-   data and never shows old values as live. Memory read failures are distinct from zero
-   bytes. No animations.
+8. **UI specifics that matter in a terminal.** The baseline had five panels (the four
+   requested plus memory); Phase 5 extends this to seven by adding variables and
+   watchpoints panels. Wide terminals show all panels; narrow terminals show one active
+   panel at a time with numbered panel shortcuts. A disassembly cursor is distinct from
+   the real-RIP highlight. Running state is visibly stale; disconnected state clears
+   target data and never shows old values as live. Memory read failures are distinct
+   from zero bytes. No animations.
 9. **Exception self-test is isolated.** Normal and self-test kernels are separate build
    outputs from the same sources; the self-test is compiled in only for that image.
    Tests cover a fault with no error code (`#UD`) and one with an error code (`#GP`).
@@ -109,6 +134,53 @@ requirement. Shell examples in documentation must work in Fish; scripts are POSI
     The Limine host tool is built, not committed, and unused architecture files are
     removed only after confirming the x86-64 build still works. A provenance file
     records the Limine version and checksums.
+11. **Phase 0 — paging and physical allocation.** `paging_init()` builds a 4-level
+    page table from the Limine memory map and HHDM, maps the higher-half kernel image
+    with 4 KiB pages, maps the HHDM with 2 MiB huge pages (up to the 1 GiB single-PD
+    limit), allocates a 4-page kernel stack, then switches CR3/stack in assembly.
+    `page_alloc()`/`page_free()` use a bump allocator over usable Limine memory with a
+    free list for recycling; page tables are modified through the HHDM window. The
+    single kernel page table is shared with ring 3 (no per-process address spaces).
+12. **Phase 1 — PIC, PIT and syscall gate.** The 8259 PIC is remapped to vectors
+    32–47, PIT channel 0 runs at 100 Hz, the IDT has DPL0 gates for exceptions 0–31
+    and IRQs 32–47, DPL3 `int 0x80` at vector 128 and IST1 for `#DF`. `pic_init()`
+    explicitly disables the local APIC through `rdmsr`/`wrmsr` MSR `0x1B` (clearing
+    bit 11); Limine/QEMU leaves LINT0 masked otherwise, which blocks PIC IRQ0 delivery.
+    Interrupts are enabled only for the timer self-check and ring-3 `yield` wait, then
+    disabled before the permanent workload loop so debugger tests remain deterministic.
+13. **Phases 2–4 — ring 3, syscalls, VFS, libc.** Limine modules provide the initrd;
+    the read-only VFS normalizes `boot():/path` to `/path`. `user.elf` is linked as
+    x86-64 `ET_EXEC` at `0x400000`; the loader maps `PT_LOAD` pages with `PAGE_USER`,
+    allocates a 4-page user stack at `0x7fc000..0x800000`, validates user buffers and
+    enters ring 3 with user selectors `0x2b`/`0x33`. The int `0x80` ABI implements
+    `write`, `exit`, `ticks`, `yield`, `getpid`, `open`, `read` and `close`. The demo
+    init prints its VFS listing/content and exits with status 42.
+14. **Phase 5 — debugger writes, watchpoints and DWARF.** Target/controller/UI support
+    bounded `M` memory writes, `P`/`G` register writes verified by fresh `g` reads,
+    hardware write/read/access watchpoints via `Z2`/`Z3`/`Z4` with stop-reply
+    classification and detach cleanup, and a pure `dwarf.py` parser/evaluator built on
+    pyelftools. DWARF variables are resolved in lexical scope at the live RIP, evaluated
+    against real registers/memory with bounded reads (64 KiB/variable, 256 array
+    elements), and report unsupported/malformed data as errors rather than invented
+    values. UI keys `w`, `v`, `t` open/trigger these actions; `t` toggles an 8-byte
+    write watchpoint at the cursor.
+15. **Phase 6 — KVM, UEFI and USB.** TCG single-threaded remains the default.
+    `QEMU_ACCEL` supports `tcg`, `tcg,thread=single`, `tcg,thread=multi` and explicit
+    `kvm`; `scripts/check_kvm.sh` validates a readable/writable `/dev/kvm` character
+    device and `vmx`/`svm` and there is no silent fallback. `scripts/find_ovmf.sh`
+    locates OVMF (with `ONYX_OVMF_FIRMWARE` or `ONYX_OVMF_CODE`/`ONYX_OVMF_VARS`
+    overrides) for `run-serial-uefi`. `scripts/make_usb.sh` validates the ISO's hybrid
+    MBR/GPT metadata, copies it atomically to `build/onyx-usb.img` and prints (but never
+    executes) a `dd` command. Physical-hardware boot remains untested.
+16. **Phase 7 — CI and hardened verification.** `.github/workflows/ci.yml` runs
+    `make verify` on Ubuntu with Python 3.12 under TCG and uploads `build/logs` on
+    failure. `scripts/verify.sh` checks POSIX shell syntax, required targets, boot
+    markers, the USB image against the ISO, optional KVM/UEFI smokes when available,
+    selftests, unit/integration tests, tracked-file hygiene and lingering QEMU;
+    skipped optional host capabilities are reported, while available checks must pass.
+17. **Phase 8 — documentation and final verification.** Update README/DEVELOPMENT and
+    the live screenshot, then run the complete `make verify` suite and commit with the
+    repository-local identity.
 
 **Git identity:** repository-local Git identity is configured as
 `BAREMETAL: ONYX Agent <onyx@localhost>`. This keeps project commits clearly
@@ -119,48 +191,65 @@ identified without changing the user's global Git configuration.
 ## 3. Layout
 
 ```text
-Makefile                  # POSIX sh recipes; venv, iso, run-serial, run-debug,
-                          # debugger, selftest, test, test-integration, verify, clean
+Makefile                  # POSIX sh recipes; venv, iso, usb, run-serial[-kvm|-uefi],
+                          # run-debug[-kvm], debugger, debug[-kvm], selftest,
+                          # test, test-integration, verify, clean
 README.md                 # exact build/run instructions, keys, limitations
 DEVELOPMENT.md            # this plan, living status, decisions, verification log
 requirements.txt          # runtime: textual, capstone, pyelftools (pinned)
-requirements-dev.txt      # -r requirements.txt + pytest (pinned)
-.gitignore
-scripts/                  # POSIX sh helpers: ISO build, serial checks, verify, debug session
+requirements-dev.txt      # -r requirements.txt + pytest + pytest-asyncio (pinned)
+pytest.ini                # pythonpath=debugger, testpaths=debugger/tests
+.github/workflows/ci.yml  # Ubuntu/Python 3.12 TCG make verify CI
+scripts/                  # POSIX sh helpers: make_iso/make_usb, verify_limine,
+                          # run_serial/run_debug/run_qemu_debug, check_kvm,
+                          # qemu_accel, find_ovmf, verify
 third_party/limine/       # pinned Limine v12.12.0 files needed for x86-64 build/boot,
                           # LICENSE, PROVENANCE.md; host tool ignored under this dir
 kernel/
-  linker.ld               # higher-half ELF layout, request markers, BSS symbols
-  limine.conf             # timeout 0, one BAREMETAL: ONYX entry, KASLR disabled
+  linker.ld               # higher-half ELF layout, single RWE segment, request markers
+  limine.conf             # timeout 0, KASLR disabled, /init.elf and /hello.txt modules
   include/limine.h        # copied from Limine v12.12.0
-  include/onyx.h   # shared kernel types/macros
-  include/cpu.h, serial.h, bootinfo.h, gdt.h, idt.h, workload.h
+  include/onyx.h, cpu.h, serial.h, bootinfo.h, gdt.h, idt.h, workload.h
+  include/paging.h, irq.h, syscall.h, user.h, vfs.h
   src/entry.S             # _start/kernel_entry: bss zero, own stack, call kmain
-  src/cpu.S               # GDT load, TSS load, exception stubs/common stub
-  src/gdt.c, idt.c        # descriptors, TSS, vector table
+  src/cpu.S               # GDT/TSS load, exception/IRQ/syscall stubs, common stub
+  src/paging.c, paging_switch.S     # 4-level page tables, allocator, CR3/stack switch
+  src/irq.c/.h            # PIC remap, PIT 100 Hz timer, LAPIC disable, IRQ dispatch
+  src/gdt.c, idt.c        # descriptors, TSS, 256-entry vector table
+  src/syscall.c/.h        # int 0x80 dispatch, user validation, syscall ABI
+  src/user.c/.h, user_switch.S      # ring-3 ELF loader, user stack, entry/exit
+  src/vfs.c/.h            # read-only Limine-module initrd VFS
   src/serial.c            # COM1 115200 8N1 polled I/O and hex/decimal helpers
-  src/bootinfo.c          # Limine request validation, memmap/HHDM summary
+  src/bootinfo.c          # Limine request validation, memmap/HHDM/module summary
   src/mem.c               # freestanding memcpy/memset/memmove/memcmp
   src/workload.c          # test_function, workload_loop, volatile counters
-  src/kmain.c             # boot sequence and permanent workload loop
+  src/kmain.c             # boot sequence, paging/IRQ/self-test, ring-3 init, workload
+user/
+  include/onyx_user.h     # userland syscall wrappers and ABI constants
+  src/start.S             # _start entry calling user main
+  src/libc.c              # minimal write/exit/ticks/yield/getpid/open/read/close libc
+  src/init.c              # demo init: VFS, ring-3 output, yield, exit 42
+  user.ld                 # user ELF linked at 0x400000
+  hello.txt               # module-backed file read by init
 debugger/
   baremetal_onyx/
     __main__.py           # CLI args and app startup
     rsp.py                # pure RSP codec: checksum, escaping, packet/stop parsing
     remote.py             # async socket transport and raw RSP session
-    registers.py          # target XML fetch/parse and g-packet decoding
-    target.py             # high-level target ops, breakpoint bookkeeping, memory reads
+    registers.py          # target XML fetch/parse, g-packet decode, P/G write encoding
+    target.py             # target ops: memory/register reads+writes, breakpoints, watchpoints
     symbols.py            # ELF function symbols via pyelftools
+    dwarf.py              # pure DWARF parser/expression evaluator (bounded, no fabrication)
     disasm.py             # Capstone decode, anchoring, symbol/original-byte overlay
     cfg.py                # basic blocks, edges, T/F/goto/unknown labels
-    controller.py         # async state machine, snapshots, serialized target actions
+    controller.py         # async state machine, snapshots, writes/watchpoints/DWARF actions
     ui/
-      app.py              # Textual App, bindings, resize/narrow handling
-      panels.py           # panel widgets
+      app.py              # Textual App, bindings, resize/narrow handling, input modals
+      panels.py           # disassembly, CFG, registers, variables, watchpoints, symbols, memory
       format.py           # pure Rich-text formatting (testable without a terminal)
       theme.tcss          # black compact theme and colors
   tests/
-    unit/                 # pytest, no QEMU
+    unit/                 # pytest, no QEMU; conftest.py real DWARF fixture helpers
     integration/          # pytest with real QEMU; qemu_harness.py
     fixtures/             # static XML/ELF/source fixtures where useful
 ```
@@ -345,7 +434,11 @@ debugger/
   at a hit breakpoint the view still shows the real instruction, not `int3`/`0xCC`.
 - Commit.
 
-### M6 — Textual visual debugger
+### M6 — Textual visual debugger (original baseline; extended in Phase 5)
+
+*The baseline below is preserved for history. Phase 5 adds the VARIABLES and
+WATCHPOINTS panels, keys `1`–`7`, and writable memory/registers via `m`/`w`/`v`/`t`;
+see §4A and item 14.*
 
 **Deliverables**
 
@@ -432,7 +525,11 @@ debugger/
   expected conditional and loop edges; current block follows RIP across stepping.
 - Commit.
 
-### M8 — Verification, documentation, release polish
+### M8 — Verification, documentation, release polish (original baseline; extended in Phase 7)
+
+*The baseline below is preserved for history. The expanded verification gates
+that also check shell syntax, USB, optional KVM/UEFI and lingering QEMU are
+recorded in §4A and §5.*
 
 **Deliverables**
 
@@ -459,6 +556,45 @@ debugger/
 
 ---
 
+## 4A. Expansion phases (Phases 0–8 complete)
+
+- **Phase 0 — paging and physical allocator (complete, commit `b03d3e8`):** build
+  PML4/PDPT/PD/PT tables from Limine memory map/HHDM, map the kernel at 4 KiB and
+  the HHDM at 2 MiB, allocate a kernel stack, switch CR3/stack, and provide bump +
+  free-list physical pages with `kmalloc`/`kfree`. Acceptance: serial log reports
+  `Paging enabled`; normal boot, selftests and debugger integration still pass.
+- **Phase 1 — interrupts, timer and syscall gate (complete, commit `e91c58c`):**
+  remap PIC to vectors 32–47, program PIT at 100 Hz, disable local APIC in
+  `pic_init()`, install exception/IRQ/syscall IDT gates and verify timer ticks.
+  Acceptance: serial log reports `timer IRQ ok` (ticks observed at 100 Hz); debugger
+  tests remain deterministic because interrupts are off before the workload loop.
+- **Phases 2–4 — ring 3, syscalls, VFS and libc (complete, commit `d8fef43`):**
+  load `/init.elf` from Limine modules, map user pages/stack, run at CPL3, implement
+  int `0x80` syscalls and read-only VFS, build userland libc and demo init.
+  Acceptance: serial log reports `VFS files:`, `/hello.txt` content and
+  `ring3: init complete, status=42`; debugger integration still works.
+- **Phase 5 — debugger writes, watchpoints and DWARF (complete):** target/controller/UI support memory and register writes,
+  hardware watchpoints and DWARF variable evaluation, with real-QEMU integration
+  tests that restore modified state. Acceptance: 238 unit tests and 11 real-QEMU
+  integration tests pass; no fabricated values; detach removes breakpoints and
+  watchpoints.
+- **Phase 6 — KVM, UEFI and raw USB image (complete):** validated optional KVM
+  acceleration, OVMF/UEFI serial boot, raw hybrid image target and helper scripts.
+  Acceptance: `make run-serial` (TCG), `make run-serial-kvm` (when KVM usable) and
+  `make run-serial-uefi` (when OVMF present) all pass on the development host;
+  `make usb` produces a byte-identical validated image.
+- **Phase 7 — CI and hardened verification (complete):** GitHub Actions workflow and
+  expanded `scripts/verify.sh` with syntax/target preflight, marker/USB/optional
+  KVM/UEFI checks, selftests, tests, hygiene and lingering-QEMU detection.
+  Acceptance: local `make verify` passes; CI workflow runs the same target under TCG.
+- **Phase 8 — docs and final verification (complete):** README, DEVELOPMENT and
+  the live screenshot were refreshed, the combined `make verify` passed (TCG
+  serial boot, USB image, KVM and UEFI smokes, `#UD`/`#GP` selftests, 238 unit
+  tests, 11 real-QEMU integration tests, tracked-file hygiene and no lingering
+  QEMU), and the work was committed.
+
+---
+
 ## 5. Test strategy
 
 ### Unit tests (`make test`, `debugger/tests/unit`, no QEMU)
@@ -473,13 +609,20 @@ debugger/
 - ELF symbol extraction (small test ELF built in the test or fixture).
 - Disassembly anchoring/classification and breakpoint overlay.
 - CFG blocks/edges/labels for every control-flow case listed in M7.
+- Memory/register write encoding, bounds/error handling and readback verification;
+  hardware watchpoint add/remove/stop classification (`Z2`/`Z3`/`Z4`) and detach cleanup.
+- DWARF parsing/evaluation against a real GCC-built DWARF fixture: lexical-scope
+  lookup, common location expressions, bounded reads/array caps, malformed/unsupported
+  debug info errors and no fabricated values.
+- Build/run scripts and CI wiring: KVM checks, acceleration allowlist/no-fallback,
+  OVMF discovery, USB image validation, UEFI/run-script behavior, `sh -n` syntax.
 - Formatting/rendering helpers and Textual Pilot layout/key/state tests with a test
   controller. These fakes are test-only; production entry points never select a demo or
   fake backend.
 
-Coverage target: 80% for pure Python modules (protocol, registers, symbols, disasm,
-cfg, format, controller state logic). UI glue and QEMU-dependent adapters are exercised
-by Pilot and live integration tests rather than chased for line coverage.
+Coverage target: 80% for pure Python modules (protocol, registers, symbols, dwarf,
+disasm, cfg, format, controller state logic). UI glue and QEMU-dependent adapters are
+exercised by Pilot and live integration tests rather than chased for line coverage.
 
 ### Integration tests (`make test-integration`, real QEMU only)
 
@@ -492,15 +635,21 @@ message.
 
 Coverage: attach/registers/memory-vs-ELF, live breakpoint hit, step and continue
 re-hit, disassembly at RIP and at breakpoint, pause, detach/reconnect, abrupt
-disconnect/reconnect, CFG for live workload, and a live Textual Pilot workflow.
-Test facts come only from the real target. The boot/selftest checks use real QEMU and
-the real serial log.
+disconnect/reconnect, CFG for live workload, live memory and register writes
+(modified state restored), hardware watchpoint behavior, live DWARF variable
+evaluation, and a live Textual Pilot workflow. Test facts come only from the real
+target. The boot/selftest checks use real QEMU and the real serial log.
 
 ### Verification gates
 
 - `make test` → unit tests only.
 - `make test-integration` (depends on ISO) → live QEMU tests.
-- `make verify` → clean build + serial boot + selftests + unit + integration.
+- `make iso` → kernel ELF, ring-3 init ELF, hybrid BIOS/UEFI ISO.
+- `make usb` → validated raw hybrid image `build/onyx-usb.img`.
+- `make run-serial-kvm` / `make run-serial-uefi` → optional KVM/UEFI boot checks.
+- `make verify` → preflight/shell syntax, clean build, ISO, serial markers, USB,
+  optional KVM/UEFI smokes when available, selftests, unit + integration tests,
+  tracked-file hygiene and lingering-QEMU check.
 
 ---
 
@@ -517,6 +666,12 @@ the real serial log.
 | CFG overclaims / misdecodes data | Single-function linear sweep only; explicit incomplete/unavailable/unknown/external/invalid labels; documented limitation; no jump tables. |
 | Live tests flaky or QEMU processes leak | Free-port selection, deadlines, serial markers, process-group termination, fresh target per test/module, TCG single-thread default. |
 | Supply chain / tracked artifacts | Pinned versions, provenance checksums, generated tools/build/venv ignored, final status check. |
+| Paging/HHDM misconfiguration or allocator corruption | Build tables from Limine memmap, map HHDM with 2 MiB pages up to the single-PD limit, zero allocated pages, verify serial `Paging enabled` and live tests. |
+| PIC IRQ0 not delivered under Limine/QEMU | Explicitly disable the local APIC via MSR 0x1B in `pic_init()`; bounded PIT self-check asserts `timer IRQ ok` before boot is accepted. |
+| Ring-3 ELF/buffer validation bugs | Validate ELF magic/type/machine/segment bounds, map with `PAGE_USER`, check every user range against mapped pages before copy/write, keep one process and reset syscall state on exit. |
+| Bad debugger writes or watchpoint slots exhaust | Writes only while stopped, chunked packet bounds, fresh `g` readback verification, hardware request errors surfaced, detach removes breakpoints/watchpoints, integration tests restore target state. |
+| DWARF evaluator fabricating or over-reading | Pure pyelftools parser, bounded reads (64 KiB/variable), capped arrays, explicit errors for malformed/unsupported locations, real GCC fixture and live-QEMU tests. |
+| KVM/UEFI optional paths masking failures | TCG remains default; explicit `kvm` is validated up front with no silent fallback; optional verify smokes must pass whenever the host capability exists, otherwise the skip reason is printed. |
 
 ---
 
@@ -534,3 +689,10 @@ the real serial log.
 | M7 CFG | Complete | Unit tests cover diamonds, loops, multiple returns, call fallthrough, indirect jumps, external targets, mid-instruction targets, invalid bytes, missing sizes; live QEMU test verifies `test_function` T/F edges and `workload_loop` goto/call edges, with the highlighted block following RIP across steps. |
 | M8 Verification/docs | Complete | `sh scripts/verify.sh` PASS: clean build, ISO, serial boot, both selftests, 171 unit tests, 9 real-QEMU integration tests, tracked-file hygiene, no lingering BAREMETAL: ONYX QEMU. README updated to implemented commands and `--no-connect`. |
 | Post-M8 production audit | Complete | Fixed multi-function breakpoint overlays, CFG block splitting, RSP session reuse/deadline/size bounds, target-derived Rich markup, deep XML nesting, shell paths and GDB binding, Limine pre-build integrity ordering, and continue/step state race. Added regression coverage; 171 unit tests and 9 real-QEMU integrations pass. Missing-aware stdlib `trace` run: `.venv/bin/python -m trace --count --summary --missing --coverdir=/tmp/opencode/onyx-trace-final --ignore-dir="$PWD/.venv:/usr/local/lib/python3.14:/usr/lib/python3.14" --module pytest debugger/tests/unit`; weighted project coverage was calculated from the 12 `baremetal_onyx` files (`cfg`, `controller`, `disasm`, `registers`, `remote`, `rsp`, `symbols`, `target`, `ui.app`, `ui.format`, `ui.panels`, `view`), counting numeric prefixes as covered and `>>>>>>` as missed executable statements: 2689/2989 = 89.963% (90.0%), each module ≥83.22% (lowest: `disasm`). Test and third-party files are excluded from this package-only aggregate. `make verify` PASS. |
+| Phase 0 Paging/allocator | Complete | Commit `b03d3e8`; serial boot reports `Paging enabled`; 4-level page tables, 4 KiB kernel pages, 2 MiB HHDM huge pages, 4-page kernel stack and bump/free-list allocator; boot, selftests, unit and real-QEMU debugger tests pass. |
+| Phase 1 PIC/PIT/syscall gate | Complete | Commit `e91c58c`; serial log reports `timer IRQ ok` at 100 Hz after PIC remap to vectors 32–47; local APIC disabled in `pic_init()` via MSR 0x1B; IDT includes DPL3 int 0x80 gate and IST1 `#DF`; all checks pass. |
+| Phases 2–4 ring 3/VFS/syscalls/libc | Complete | Commit `d8fef43`; boot log lists `/init.elf` and `/hello.txt`, runs ring-3 init, prints `/hello.txt` and exits status 42; user ELF at 0x400000, stack 0x7fc000..0x800000, syscalls write/exit/ticks/yield/getpid/open/read/close; all checks pass. |
+| Phase 5 debugger writes/watchpoints/DWARF | Complete | Target/controller/UI support M memory writes, P/G register writes with g readback, Z2/Z3/Z4 watchpoints, and pure bounded DWARF evaluation; 238 unit tests and 11 real-QEMU integration tests pass with modified target state restored. |
+| Phase 6 KVM/UEFI/USB | Complete | Optional validated KVM, OVMF UEFI boot, raw hybrid USB image and new scripts/targets implemented; `make run-serial-kvm` and `make run-serial-uefi` passed on this host, `make usb` produces validated `build/onyx-usb.img`; physical-hardware boot not tested. |
+| Phase 7 CI/verification hardening | Complete | `.github/workflows/ci.yml` runs `make verify` on Ubuntu/Python 3.12 under TCG; `scripts/verify.sh` checks syntax/targets/boot markers/USB/optional KVM+UEFI/selftests/tests/hygiene/lingering QEMU; build-script unit tests expanded. |
+| Phase 8 docs/final verification | Complete | README/DEVELOPMENT updated for implemented Phases 0–8 and live 7-panel QEMU screenshot refreshed. Combined `make verify` PASS: TCG serial boot markers, validated USB image, KVM smoke, UEFI smoke, `#UD`/`#GP` selftests, 238 unit tests, 11 real-QEMU integration tests, tracked-file hygiene, no lingering QEMU. Work committed with repo-local identity. |

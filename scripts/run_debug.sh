@@ -9,11 +9,15 @@ HOST=${3:-127.0.0.1}
 PORT=${4:-1234}
 SERIAL_LOG=${SERIAL_LOG:-build/logs/debug-serial.log}
 PYTHON=${PYTHON:-.venv/bin/python}
+QEMU_ACCEL=${QEMU_ACCEL:-tcg,thread=single}
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 die() {
     echo "run_debug.sh: $*" >&2
     exit 1
 }
+
+sh "$SCRIPT_DIR/qemu_accel.sh" "$QEMU_ACCEL" || exit 1
 
 [ -f "$ISO" ] || die "missing ISO: $ISO (run 'make iso' first)"
 [ -f "$KERNEL_ELF" ] || die "missing kernel ELF: $KERNEL_ELF"
@@ -80,7 +84,7 @@ trap cleanup EXIT INT TERM HUP
 qemu-system-x86_64 \
     -M q35 -m 128M -display none -monitor none -nic none \
     -no-reboot -boot d -cdrom "$ISO" \
-    -accel tcg,thread=single \
+    -accel "$QEMU_ACCEL" \
     -serial "file:$SERIAL_LOG" \
     -gdb "tcp:$HOST:$PORT" >/dev/null 2>&1 &
 qemu_pid=$!

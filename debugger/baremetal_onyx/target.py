@@ -1,19 +1,65 @@
-"""High-level, read-only target operations built on the RSP transport."""
+"""High-level target operations (reads, writes, breakpoints, watchpoints) over RSP."""
 
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from enum import Enum
 import re
 
-from .registers import RegisterError, RegisterLayout, RegisterSet, decode_registers, fetch_register_layout
+from .registers import (
+    RegisterError,
+    RegisterLayout,
+    RegisterSet,
+    decode_registers,
+    encode_register_value,
+    encode_registers,
+    fetch_register_layout,
+)
 from .remote import RemoteError, RemoteSession
-from .rsp import RSPError, StopReply, decode_hex, parse_stop_reply
+from .rsp import RSPError, StopReply, decode_hex, encode_hex, parse_stop_reply
 
 
 class TargetError(RuntimeError):
     """Invalid target operation or target-side RSP error."""
+
+
+@dataclass(frozen=True)
+class Watchpoint:
+    """An active hardware watchpoint registered with the target."""
+
+    address: int
+    kind: str = "write"
+    length: int = 8
+
+
+_WATCHPOINT_CODES = {"write": 2, "read": 3, "access": 4}
+_WATCHPOINT_ALIASES = {
+    "write": "write",
+    "w": "write",
+    "watch": "write",
+    "read": "read",
+    "r": "read",
+    "rwatch": "read",
+    "access": "access",
+    "a": "access",
+    "awatch": "access",
+}
+_STOP_WATCHPOINT_FIELDS = (
+    ("watch", "watchpoint"),
+    ("rwatch", "rwatchpoint"),
+    ("awatch", "awatchpoint"),
+)
+
+
+def _normalize_watchpoint_kind(kind: str) -> str:
+    if not isinstance(kind, str):
+        raise ValueError("watchpoint kind must be one of: write, read, access")
+    normalized = _WATCHPOINT_ALIASES.get(kind.casefold())
+    if normalized is None:
+        raise ValueError(f"unknown watchpoint kind: {kind!r}")
+    return normalized
 
 
 class TargetState(str, Enum):
@@ -48,6 +94,7 @@ class Target:
         self.stop_reply: StopReply | None = None
         self.state = TargetState.CONNECTING
         self._breakpoints: dict[int, bytes] = {}
+        self._watchpoints: dict[tuple[int, str], Watchpoint] = {}
         self._run_done = asyncio.Event()
         self._run_done.set()
 
@@ -118,6 +165,11 @@ class Target:
         """Original instruction bytes cached beneath active software breakpoints."""
         return dict(self._breakpoints)
 
+    @property
+    def watchpoints(self) -> tuple[Watchpoint, ...]:
+        """Active hardware watchpoints in registration order."""
+        return tuple(self._watchpoints.values())
+
     def _require_connected(self) -> None:
         if self.state is TargetState.DETACHED:
             raise TargetError("target is not connected")
@@ -185,6 +237,123 @@ class Target:
             remaining -= count
         return bytes(output)
 
+    async def write_memory(self, address: int, data: bytes) -> None:
+        """Write exact target bytes in bounded ``M`` packets.
+
+        The hex form is used because QEMU's gdbstub reliably accepts it and RSP
+        packet escaping is handled by the transport for any payload. A write is
+        reported successful only after the target acknowledges every chunk.
+        """
+        self._require_stopped()
+        if not isinstance(address, int) or isinstance(address, bool) or address < 0:
+            raise ValueError("address must be a non-negative integer")
+        if not isinstance(data, (bytes, bytearray, memoryview)):
+            raise ValueError("memory data must be bytes-like")
+        payload = bytes(data)
+        if not payload:
+            raise ValueError("memory data must be non-empty")
+        if address + len(payload) > 1 << 64:
+            raise ValueError("memory range exceeds the 64-bit address space")
+        cursor = address
+        offset = 0
+        while offset < len(payload):
+            remaining = len(payload) - offset
+            prefix = f"M{cursor:x},".encode("ascii")
+            # command = prefix + "<count-hex>:<2*count hex>" plus framing room.
+            max_count = (
+                self.packet_size - len(prefix) - len(f"{remaining:x}") - 1
+            ) // 2
+            if max_count < 1:
+                raise TargetError("PacketSize too small for a memory-write request")
+            count = min(remaining, max_count)
+            chunk = payload[offset : offset + count]
+            command = (
+                prefix
+                + f"{count:x}:".encode("ascii")
+                + encode_hex(chunk)
+            )
+            if len(command) > self.packet_size:
+                raise TargetError("PacketSize too small for a memory-write request")
+            try:
+                response = await self.remote.request(command)
+            except RemoteError as exc:
+                raise TargetError(
+                    f"target memory write failed at 0x{cursor:x}: {exc}"
+                ) from exc
+            if response != b"OK":
+                if response.startswith(b"E"):
+                    raise TargetError(
+                        f"target memory write failed at 0x{cursor:x}: {response.decode('ascii', 'replace')}"
+                    )
+                raise TargetError(
+                    f"target memory write failed at 0x{cursor:x}: unexpected response {response!r}"
+                )
+            cursor += count
+            offset += count
+
+    async def write_register(self, name: str, value: int) -> None:
+        """Write one register with ``P`` and verify it from a fresh ``g`` read."""
+        self._require_stopped()
+        layout = self.layout
+        if layout is None:
+            raise TargetError("target register layout is unavailable")
+        try:
+            spec = layout.spec(name)
+            index = layout.index_of(name)
+            encoded = encode_register_value(spec, value)
+        except RegisterError as exc:
+            raise TargetError(str(exc)) from exc
+        command = f"P{index:x}=".encode("ascii") + encode_hex(encoded)
+        if len(command) > self.packet_size:
+            raise TargetError("PacketSize too small for a register-write request")
+        try:
+            await self._request_ok(command)
+        except TargetError as exc:
+            raise TargetError(f"target register write failed for {name}: {exc}") from exc
+        await self.refresh_registers()
+        if self.registers is None or self.registers[name] != value:
+            actual = self.registers[name] if self.registers is not None and name in self.registers else None
+            actual_text = f"0x{actual:x}" if actual is not None else "unavailable"
+            raise TargetError(
+                f"target did not apply register {name} write: expected 0x{value:x}, read back {actual_text}"
+            )
+
+    async def write_registers(self, values: Mapping[str, int]) -> None:
+        """Write several registers with ``G`` and verify them from fresh ``g`` read."""
+        self._require_stopped()
+        layout = self.layout
+        if layout is None:
+            raise TargetError("target register layout is unavailable")
+        if not isinstance(values, Mapping):
+            raise TargetError("register values must be a mapping")
+        if not values:
+            return
+        if self.registers is None:
+            await self.refresh_registers()
+        try:
+            blob = encode_registers(layout, values, base=self.registers)
+        except RegisterError as exc:
+            raise TargetError(str(exc)) from exc
+        command = b"G" + encode_hex(blob)
+        if len(command) > self.packet_size:
+            raise TargetError("PacketSize too small for a register-write request")
+        try:
+            await self._request_ok(command)
+        except TargetError as exc:
+            raise TargetError(f"target register write failed: {exc}") from exc
+        await self.refresh_registers()
+        for name, value in values.items():
+            actual = (
+                self.registers[name]
+                if self.registers is not None and name in self.registers
+                else None
+            )
+            if actual != value:
+                actual_text = f"0x{actual:x}" if actual is not None else "unavailable"
+                raise TargetError(
+                    f"target did not apply register {name} write: expected 0x{value:x}, read back {actual_text}"
+                )
+
     async def add_breakpoint(self, address: int) -> None:
         """Set an RSP software breakpoint, preserving the actual original byte."""
         self._require_stopped()
@@ -204,6 +373,53 @@ class Target:
         await self._request_ok(f"z0,{address:x},1".encode("ascii"))
         del self._breakpoints[address]
 
+    async def add_watchpoint(
+        self, address: int, kind: str = "write", length: int = 8
+    ) -> None:
+        """Set an RSP hardware watchpoint (``Z2`` write, ``Z3`` read, ``Z4`` access)."""
+        self._require_stopped()
+        normalized = _normalize_watchpoint_kind(kind)
+        if not isinstance(address, int) or isinstance(address, bool) or address < 0:
+            raise ValueError("watchpoint address must be a non-negative integer")
+        if not isinstance(length, int) or isinstance(length, bool) or length <= 0:
+            raise ValueError("watchpoint length must be a positive integer")
+        if address + length > 1 << 64:
+            raise ValueError("watchpoint range exceeds the 64-bit address space")
+        key = (address, normalized)
+        if key in self._watchpoints:
+            return
+        code = _WATCHPOINT_CODES[normalized]
+        try:
+            await self._request_ok(
+                f"Z{code},{address:x},{length:x}".encode("ascii")
+            )
+        except TargetError as exc:
+            raise TargetError(
+                f"target watchpoint set failed at 0x{address:x}: {exc}"
+            ) from exc
+        self._watchpoints[key] = Watchpoint(address, normalized, length)
+
+    async def remove_watchpoint(self, address: int, kind: str = "write") -> None:
+        """Remove an active hardware watchpoint."""
+        self._require_stopped()
+        normalized = _normalize_watchpoint_kind(kind)
+        if not isinstance(address, int) or isinstance(address, bool) or address < 0:
+            raise ValueError("watchpoint address must be a non-negative integer")
+        key = (address, normalized)
+        watchpoint = self._watchpoints.get(key)
+        if watchpoint is None:
+            return
+        code = _WATCHPOINT_CODES[normalized]
+        try:
+            await self._request_ok(
+                f"z{code},{watchpoint.address:x},{watchpoint.length:x}".encode("ascii")
+            )
+        except TargetError as exc:
+            raise TargetError(
+                f"target watchpoint clear failed at 0x{watchpoint.address:x}: {exc}"
+            ) from exc
+        del self._watchpoints[key]
+
     def _classify_stop(self, reply: StopReply) -> StopReply:
         if self.state is TargetState.DETACHED:
             return reply
@@ -211,6 +427,9 @@ class Target:
             self.state = TargetState.EXITED
             return reply
         self.state = TargetState.STOPPED
+        for field, reason in _STOP_WATCHPOINT_FIELDS:
+            if field in reply.fields:
+                return replace(reply, reason=reason)
         if reply.signal == 2:
             return replace(reply, reason="paused")
         reported_swbreak = "swbreak" in reply.fields
@@ -322,6 +541,15 @@ class Target:
                         # Still close after a dropped peer; the target's actual
                         # disconnect cleanup is outside this host session.
                         self._breakpoints.pop(address, None)
+                for watchpoint in tuple(self._watchpoints.values()):
+                    try:
+                        await self.remove_watchpoint(
+                            watchpoint.address, watchpoint.kind
+                        )
+                    except TargetError:
+                        self._watchpoints.pop(
+                            (watchpoint.address, watchpoint.kind), None
+                        )
                 try:
                     await self._request_ok(b"D")
                 except TargetError:

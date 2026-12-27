@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from rich.text import Text
 
-from ..view import DebuggerState
+from ..view import DebuggerState, VariableRow, WatchpointRow
 
 # Rich Text styles mirror the palette in theme.tcss. Textual renders Text
 # objects through Rich, which does not resolve Textual CSS class names, so the
@@ -52,6 +52,38 @@ def format_register(name: str, value: int) -> Text:
 
 def format_state(state: DebuggerState) -> str:
     return state.value
+
+
+def format_variable(row: VariableRow) -> Text:
+    """Format one inspected DWARF variable without trusting target text."""
+    text = Text()
+    scope = {"parameter": "param", "local": "local", "global": "global"}.get(
+        row.scope, row.scope
+    )
+    text.append(f"[{sanitize_text(scope)}] ", style="dim")
+    text.append(sanitize_text(row.name), style=rich_style("symbol"))
+    text.append(": ", style="dim")
+    text.append(sanitize_text(row.type_name), style=rich_style("register-name"))
+    text.append(" = ", style="dim")
+    if row.error is not None:
+        text.append(f"<error: {sanitize_text(row.error)}>", style=rich_style("error"))
+    elif row.value is not None:
+        text.append(sanitize_text(row.value), style=rich_style("register-value"))
+    else:
+        text.append("<unavailable>", style=rich_style("stale"))
+    if row.address is not None:
+        text.append(f"  @ 0x{row.address:x}", style=rich_style("address"))
+    return text
+
+
+def format_watchpoint(row: WatchpointRow) -> Text:
+    """Format one active hardware watchpoint."""
+    text = Text()
+    text.append(sanitize_text(row.kind), style=rich_style("symbol"))
+    text.append("  ", style="dim")
+    text.append(f"0x{row.address:016x}", style=rich_style("address"))
+    text.append(f"  {row.length} byte(s)", style="dim")
+    return text
 
 
 def format_hex_bytes(data: bytes) -> str:

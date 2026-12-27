@@ -19,10 +19,11 @@ from baremetal_onyx.controller import (
     Controller,
     _stop_status,
 )
+from baremetal_onyx.dwarf import DwarfError, EvaluatedVariable
 from baremetal_onyx.registers import RegisterLayout, RegisterSet, RegisterSpec
 from baremetal_onyx.rsp import StopReply
 from baremetal_onyx.symbols import Symbol, SymbolTable, SymbolTableError
-from baremetal_onyx.target import TargetError, TargetState
+from baremetal_onyx.target import TargetError, TargetState, Watchpoint
 from baremetal_onyx.view import DebuggerState, UiSnapshot
 
 
@@ -85,6 +86,7 @@ class FakeTarget:
         self.stop_reply: StopReply | None = _reply("signal")
         self.calls: list[object] = []
         self._breakpoints: dict[int, bytes] = {}
+        self._watchpoints: list[Watchpoint] = []
 
         self.memory = bytearray(MEMORY_END - MEMORY_BASE)
         self.memory[CODE_BASE - MEMORY_BASE : CODE_BASE - MEMORY_BASE + len(TEST_FUNCTION_BYTES)] = TEST_FUNCTION_BYTES
@@ -109,11 +111,18 @@ class FakeTarget:
         self.step_error: Exception | None = None
         self.pause_error: Exception | None = None
         self.breakpoint_error: str | None = None
+        self.write_error: str | None = None
+        self.register_error: str | None = None
+        self.watchpoint_error: str | None = None
         self.detach_error: Exception | None = None
 
     @property
     def breakpoints(self) -> dict[int, bytes]:
         return dict(self._breakpoints)
+
+    @property
+    def watchpoints(self) -> tuple[Watchpoint, ...]:
+        return tuple(self._watchpoints)
 
     @property
     def original_bytes(self) -> dict[int, bytes]:
@@ -135,6 +144,72 @@ class FakeTarget:
         if start < 0 or start + length > len(self.memory):
             raise TargetError(f"target memory read failed at 0x{address:x}")
         return bytes(self.memory[start : start + length])
+
+    async def write_memory(self, address: int, data: bytes) -> None:
+        payload = bytes(data)
+        self.calls.append(("write_memory", address, payload))
+        if self.write_error is not None:
+            raise TargetError(self.write_error)
+        start = address - MEMORY_BASE
+        if start < 0 or start + len(payload) > len(self.memory):
+            raise TargetError(f"target memory write failed at 0x{address:x}")
+        self.memory[start : start + len(payload)] = payload
+
+    async def write_register(self, name: str, value: int) -> None:
+        self.calls.append(("write_register", name, value))
+        if self.register_error is not None:
+            raise TargetError(self.register_error)
+        spec = self.layout.spec(name)
+        if value < 0 or value >= 1 << spec.bitsize:
+            raise TargetError(f"register {name} value does not fit in {spec.bitsize} bits")
+        if self.registers is None:
+            raise TargetError("target registers unavailable")
+        values = self.registers.as_dict()
+        values[name] = value
+        self.registers = RegisterSet(values)
+
+    async def add_watchpoint(
+        self, address: int, kind: str = "write", length: int = 8
+    ) -> None:
+        self.calls.append(("add_watchpoint", address, kind, length))
+        if self.watchpoint_error is not None:
+            raise TargetError(self.watchpoint_error)
+        normalized = {
+            "write": "write",
+            "w": "write",
+            "watch": "write",
+            "read": "read",
+            "r": "read",
+            "rwatch": "read",
+            "access": "access",
+            "a": "access",
+            "awatch": "access",
+        }.get(str(kind).casefold())
+        if normalized is None:
+            raise ValueError(f"unknown watchpoint kind: {kind!r}")
+        if address < 0 or address + length > 1 << 64 or length <= 0:
+            raise ValueError("invalid watchpoint range")
+        key = (address, normalized)
+        if any((wp.address, wp.kind) == key for wp in self._watchpoints):
+            return
+        self._watchpoints.append(Watchpoint(address, normalized, length))
+
+    async def remove_watchpoint(self, address: int, kind: str = "write") -> None:
+        self.calls.append(("remove_watchpoint", address, kind))
+        if self.watchpoint_error is not None:
+            raise TargetError(self.watchpoint_error)
+        aliases = {
+            "write": "write", "w": "write", "watch": "write",
+            "read": "read", "r": "read", "rwatch": "read",
+            "access": "access", "a": "access", "awatch": "access",
+        }
+        normalized = aliases.get(str(kind).casefold())
+        if normalized is None:
+            raise ValueError(f"unknown watchpoint kind: {kind!r}")
+        self._watchpoints = [
+            wp for wp in self._watchpoints
+            if not (wp.address == address and wp.kind == normalized)
+        ]
 
     async def add_breakpoint(self, address: int) -> None:
         self.calls.append(("add_breakpoint", address))
@@ -869,6 +944,30 @@ async def test_operations_are_noops_while_disconnected(
         (None, 0x1000, False, "stopped at 0x1000"),
         (None, None, False, "stopped at unknown address"),
         (_reply("breakpoint"), 0x1000, False, "SIGTRAP breakpoint at 0x1000"),
+        (
+            _reply("watchpoint", watch="8000"),
+            0x1000,
+            False,
+            "SIGTRAP watchpoint at 0x8000",
+        ),
+        (
+            _reply("rwatchpoint", rwatch="8008"),
+            0x1000,
+            False,
+            "SIGTRAP rwatchpoint at 0x8008",
+        ),
+        (
+            _reply("awatchpoint", awatch="8010"),
+            0x1000,
+            False,
+            "SIGTRAP awatchpoint at 0x8010",
+        ),
+        (
+            _reply("watchpoint", watch="not-hex"),
+            0x1000,
+            False,
+            "SIGTRAP watchpoint at 0x1000",
+        ),
         (_reply("paused", signal=2), 0x1000, False, "paused (SIGINT) at 0x1000"),
         (
             StopReply(signal=0, reason="exited", thread="1", fields={}, exit_code=3),
@@ -893,3 +992,320 @@ def test_stop_status_describes_real_stop_replies(
     reply: StopReply | None, rip: int | None, initial: bool, expected: str
 ) -> None:
     assert _stop_status(reply, rip, initial=initial) == expected
+
+
+@pytest.mark.asyncio
+async def test_write_memory_updates_target_and_reports_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = FakeTarget()
+    controller, _, _ = connected_controller(monkeypatch, target)
+    await controller.connect()
+
+    await controller.write_memory("helper", b"\x90\x91")
+    snapshot = controller.snapshot
+    assert snapshot.state is DebuggerState.STOPPED
+    assert snapshot.status == "wrote 2 bytes at 0x2000"
+    assert target.memory[HELPER_ADDRESS - MEMORY_BASE : HELPER_ADDRESS - MEMORY_BASE + 2] == b"\x90\x91"
+    assert snapshot.memory is not None
+    assert snapshot.memory.base == HELPER_ADDRESS
+    assert snapshot.memory.data is not None and snapshot.memory.data[:2] == b"\x90\x91"
+
+    await controller.write_memory(0x8000, "0xde 0xad")
+    assert target.memory[STACK_BASE - MEMORY_BASE : STACK_BASE - MEMORY_BASE + 2] == b"\xde\xad"
+    assert controller.snapshot.status == "wrote 2 bytes at 0x8000"
+
+    await controller.write_memory_text("8000 01 02,0x03")
+    assert target.memory[STACK_BASE - MEMORY_BASE : STACK_BASE - MEMORY_BASE + 3] == b"\x01\x02\x03"
+    assert controller.snapshot.status == "wrote 3 bytes at 0x8000"
+
+    calls_before = len(target.calls)
+    for bad_text, message in (
+        ("", "input must be"),
+        ("0x8000", "input must be"),
+        ("0x8000 zz", "invalid hexadecimal"),
+        ("0x8000 abc", "even number"),
+        ("not-a-symbol 00", "cannot resolve"),
+        ("10000000000000000 00", "64-bit"),
+    ):
+        await controller.write_memory_text(bad_text)
+        assert "memory write failed" in controller.snapshot.status
+        assert message in controller.snapshot.status
+    assert len(target.calls) == calls_before
+
+    for address, data in ((0x8000, b""), (0x8000, "nothex"), (-1, b"\x00")):
+        await controller.write_memory(address, data)
+        assert "memory write failed" in controller.snapshot.status
+    assert len(target.calls) == calls_before
+
+    target.write_error = "write protected"
+    await controller.write_memory(0x8000, b"\xaa")
+    assert controller.snapshot.state is DebuggerState.STOPPED
+    assert controller.snapshot.status == "memory write failed: write protected"
+    assert target.memory[STACK_BASE - MEMORY_BASE] == 0x01
+
+
+@pytest.mark.asyncio
+async def test_write_register_updates_readback_and_rejects_bad_input(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = FakeTarget()
+    controller, _, _ = connected_controller(monkeypatch, target)
+    await controller.connect()
+
+    await controller.write_register("RIP", "0x1004")
+    snapshot = controller.snapshot
+    registers = {row.name: row.value for row in snapshot.registers}
+    assert registers["RIP"] == 0x1004
+    assert snapshot.status == "wrote register rip = 0x1004"
+    assert target.registers is not None and target.registers["rip"] == 0x1004
+
+    await controller.write_register("rax", 123)
+    assert target.registers is not None and target.registers["rax"] == 123
+    assert controller.snapshot.status == "wrote register rax = 0x7b"
+
+    await controller.write_register_text("rsp=0x9000")
+    registers = {row.name: row.value for row in controller.snapshot.registers}
+    assert registers["RSP"] == 0x9000
+    assert controller.snapshot.status == "wrote register rsp = 0x9000"
+
+    await controller.write_register_text("rax 0xff")
+    assert target.registers is not None and target.registers["rax"] == 0xFF
+
+    calls_before = len(target.calls)
+    for bad_text, message in (
+        ("", "must be"),
+        ("rax", "must be"),
+        ("=1", "must include name and value"),
+        ("rax=", "must include name and value"),
+        ("rax=zz", "cannot parse"),
+    ):
+        await controller.write_register_text(bad_text)
+        assert "register write failed" in controller.snapshot.status
+        assert message in controller.snapshot.status
+    assert len(target.calls) == calls_before
+
+    await controller.write_register("", 1)
+    assert "register write failed" in controller.snapshot.status
+    await controller.write_register("rax", "not-a-number")
+    assert "register write failed" in controller.snapshot.status
+    await controller.write_register("rflags", 1 << 32)
+    assert "does not fit" in controller.snapshot.status
+    await controller.write_register("missing", 1)
+    assert "no register" in controller.snapshot.status
+    assert len(target.calls) == calls_before + 2
+
+    target.register_error = "register write rejected"
+    await controller.write_register("rax", 5)
+    assert controller.snapshot.status == "register write failed: register write rejected"
+    registers = {row.name: row.value for row in controller.snapshot.registers}
+    assert registers["RAX"] == 0xFF
+
+
+@pytest.mark.asyncio
+async def test_watchpoint_add_remove_toggle_and_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = FakeTarget()
+    controller, _, _ = connected_controller(monkeypatch, target)
+    await controller.connect()
+    assert controller.snapshot.watchpoints == ()
+
+    await controller.add_watchpoint(0x8000, "write", 8)
+    rows = controller.snapshot.watchpoints
+    assert [(row.address, row.kind, row.length) for row in rows] == [
+        (0x8000, "write", 8)
+    ]
+    assert controller.snapshot.status == "watchpoint set: write at 0x8000 (8 bytes)"
+
+    await controller.add_watchpoint(HELPER_ADDRESS, "rwatch", 4)
+    rows = controller.snapshot.watchpoints
+    assert [(row.address, row.kind, row.length) for row in rows] == [
+        (0x8000, "write", 8),
+        (HELPER_ADDRESS, "read", 4),
+    ]
+
+    await controller.toggle_watchpoint(0x8000, "write", 8)
+    assert [row.address for row in controller.snapshot.watchpoints] == [HELPER_ADDRESS]
+    assert controller.snapshot.status == "watchpoint removed: write at 0x8000"
+
+    await controller.toggle_watchpoint(0x8000, "access", 2)
+    rows = controller.snapshot.watchpoints
+    assert [(row.address, row.kind, row.length) for row in rows] == [
+        (HELPER_ADDRESS, "read", 4),
+        (0x8000, "access", 2),
+    ]
+
+    await controller.remove_watchpoint(HELPER_ADDRESS, "read")
+    assert [row.address for row in controller.snapshot.watchpoints] == [0x8000]
+    assert controller.snapshot.status == "watchpoint removed: read at 0x2000"
+
+    calls_before = len(target.calls)
+    target.watchpoint_error = "no debug registers"
+    await controller.add_watchpoint(0x9000, "write", 8)
+    assert controller.snapshot.status == (
+        "watchpoint update failed: no debug registers"
+    )
+    await controller.remove_watchpoint(0x8000, "write")
+    assert controller.snapshot.status == (
+        "watchpoint update failed: no debug registers"
+    )
+    await controller.toggle_watchpoint(0x8000, "write", 8)
+    assert controller.snapshot.status == (
+        "watchpoint update failed: no debug registers"
+    )
+    assert [row.address for row in controller.snapshot.watchpoints] == [0x8000]
+    # The fake target records each rejected call, but none changed state.
+    assert len(target.calls) == calls_before + 3
+
+    target.watchpoint_error = None
+    await controller.add_watchpoint(0x9000, "bogus", 8)
+    assert "unknown watchpoint kind" in controller.snapshot.status
+    await controller.add_watchpoint(0x9000, "write", 0)
+    assert "invalid watchpoint range" in controller.snapshot.status
+
+
+@pytest.mark.asyncio
+async def test_watchpoint_stop_reply_status_uses_watch_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = FakeTarget()
+    target.continue_reply = _reply("watchpoint", watch="8000")
+    controller, _, _ = connected_controller(monkeypatch, target)
+    await controller.connect()
+    await controller.continue_()
+    snapshot = await settle(controller)
+    assert snapshot.state is DebuggerState.STOPPED
+    assert snapshot.status == "SIGTRAP watchpoint at 0x8000"
+
+
+class FakeDwarfInfo:
+    def __init__(
+        self,
+        rows: tuple[EvaluatedVariable, ...] = (),
+        *,
+        error: Exception | None = None,
+    ) -> None:
+        self.rows = rows
+        self.error = error
+        self.calls: list[tuple[int, RegisterSet, object]] = []
+
+    async def inspect_at(self, pc: int, registers: RegisterSet, read_memory: object):
+        self.calls.append((pc, registers, read_memory))
+        if self.error is not None:
+            raise self.error
+        return self.rows
+
+
+def install_dwarf(
+    monkeypatch: pytest.MonkeyPatch,
+    info: FakeDwarfInfo | Exception,
+) -> list[str]:
+    calls: list[str] = []
+
+    def fake_from_elf(cls: type, path: object) -> FakeDwarfInfo:
+        calls.append(str(path))
+        if isinstance(info, Exception):
+            raise info
+        return info
+
+    monkeypatch.setattr(
+        controller_module.DwarfInfo, "from_elf", classmethod(fake_from_elf)
+    )
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_snapshot_includes_dwarf_variable_rows_and_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = (
+        EvaluatedVariable(
+            "workload_sink",
+            "volatile int32_t",
+            "global",
+            value="-7",
+            address=0x8000,
+            byte_size=4,
+        ),
+        EvaluatedVariable(
+            "missing",
+            "int",
+            "local",
+            error="variable location is unavailable at this PC",
+        ),
+    )
+    dwarf = FakeDwarfInfo(rows)
+    calls = install_dwarf(monkeypatch, dwarf)
+    target = FakeTarget()
+    controller, _, _ = connected_controller(monkeypatch, target)
+    await controller.connect()
+
+    assert calls == ["kernel.elf"]
+    snapshot = controller.snapshot
+    assert snapshot.variables_error is None
+    assert len(snapshot.variables) == 2
+    first = snapshot.variables[0]
+    assert (first.name, first.type_name, first.scope) == (
+        "workload_sink",
+        "volatile int32_t",
+        "global",
+    )
+    assert first.value == "-7"
+    assert first.address == 0x8000 and first.byte_size == 4
+    assert snapshot.variables[1].error == (
+        "variable location is unavailable at this PC"
+    )
+    assert len(dwarf.calls) == 1
+    pc, registers, reader = dwarf.calls[0]
+    assert pc == CODE_BASE
+    assert registers["rip"] == CODE_BASE
+    assert reader == target.read_memory
+
+    dwarf.error = DwarfError("malformed location list")
+    await controller.select_address(0x1004)
+    snapshot = controller.snapshot
+    assert snapshot.state is DebuggerState.STOPPED
+    assert snapshot.variables == ()
+    assert snapshot.variables_error == (
+        "cannot inspect DWARF variables: malformed location list"
+    )
+
+
+@pytest.mark.asyncio
+async def test_missing_debug_info_is_surfaced_without_hiding_target_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_dwarf(monkeypatch, DwarfError("no .debug_info section"))
+    target = FakeTarget()
+    controller, _, _ = connected_controller(monkeypatch, target)
+    await controller.connect()
+    snapshot = controller.snapshot
+    assert snapshot.state is DebuggerState.STOPPED
+    assert snapshot.variables == ()
+    assert snapshot.variables_error is not None
+    assert "no .debug_info section" in snapshot.variables_error
+    assert snapshot.registers
+
+
+@pytest.mark.asyncio
+async def test_new_operations_are_noops_while_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = FakeTarget()
+    target.release.clear()
+    controller, _, _ = connected_controller(monkeypatch, target)
+    await controller.connect()
+    await controller.continue_()
+    calls_before = len(target.calls)
+    await controller.write_memory(0x8000, b"\xaa")
+    await controller.write_memory_text("8000 aa")
+    await controller.write_register("rax", 1)
+    await controller.write_register_text("rax=1")
+    await controller.add_watchpoint(0x8000)
+    await controller.remove_watchpoint(0x8000)
+    await controller.toggle_watchpoint(0x8000)
+    assert len(target.calls) == calls_before
+    assert controller.snapshot.state is DebuggerState.RUNNING
+    target.release.set()
+    await settle(controller)

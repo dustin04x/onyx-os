@@ -11,6 +11,8 @@ from .format import (
     format_address,
     format_memory,
     format_register,
+    format_variable,
+    format_watchpoint,
     rich_style,
     sanitize_text,
 )
@@ -230,11 +232,43 @@ class MemoryPanel(Static):
         self.update(_finish_panel(lines, snapshot))
 
 
+class VariablesPanel(Static):
+    def update_snapshot(self, snapshot: UiSnapshot) -> None:
+        if snapshot.state in (DebuggerState.DISCONNECTED, DebuggerState.CONNECTING):
+            self.update("No target data")
+            return
+        if snapshot.variables_error:
+            self.update(
+                Text(
+                    sanitize_text(snapshot.variables_error),
+                    style=rich_style("stale" if _is_stale(snapshot) else "error"),
+                )
+            )
+            return
+        if not snapshot.variables:
+            self.update(_no_data_message(snapshot, "variables"))
+            return
+        lines = [format_variable(row) for row in snapshot.variables]
+        self.update(_finish_panel(lines, snapshot))
+
+
+class WatchpointsPanel(Static):
+    def update_snapshot(self, snapshot: UiSnapshot) -> None:
+        if snapshot.state in (DebuggerState.DISCONNECTED, DebuggerState.CONNECTING):
+            self.update("No target data")
+            return
+        if not snapshot.watchpoints:
+            self.update(_no_data_message(snapshot, "watchpoints"))
+            return
+        lines = [format_watchpoint(row) for row in snapshot.watchpoints]
+        self.update(_finish_panel(lines, snapshot))
+
+
 class MemoryInput(Input):
-    """Memory address/symbol entry; Escape closes it without changing the target."""
+    """Single-line command entry; Escape closes it without changing the target."""
 
     class Cancelled(Message):
-        """Posted when the user presses Escape in the memory input."""
+        """Posted when the user presses Escape in a command input."""
 
     BINDINGS = [Binding("escape", "cancel", "Esc", show=False)]
 

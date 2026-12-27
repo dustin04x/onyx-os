@@ -5,19 +5,24 @@
 # Intended to be invoked via `make verify` (wired by the lead in the Makefile).
 #
 # Steps:
-#   1. preflight required Makefile targets
+#   1. preflight required Makefile targets + POSIX shell syntax (sh -n)
 #   2. make clean          (removes build/ only; never .venv or third_party)
 #   3. make iso            (and check build/onyx.iso)
-#   4. make run-serial     (bounded QEMU serial boot check; check log)
-#   5. selftests           (`make selftest`, or `make run-selftest` if that is
+#   4. make run-serial     (bounded TCG QEMU serial boot check; check markers)
+#   5. make usb            (raw hybrid BIOS/UEFI image + compare with ISO)
+#   6. optional KVM smoke  (make run-serial-kvm only when scripts/check_kvm.sh
+#                           reports KVM usable; otherwise prints why it skipped)
+#   7. optional UEFI check (make run-serial-uefi only when OVMF is installed)
+#   8. selftests           (`make selftest`, or `make run-selftest` if that is
 #                           the target name the Makefile provides)
-#   6. make test           (unit tests, no QEMU)
-#   7. make test-integration (real-QEMU live tests)
-#   8. tracked-file hygiene (no generated artifacts tracked by git)
-#   9. no lingering QEMU process using onyx.iso (report/fail, never kill)
+#   9. make test           (unit tests, no QEMU)
+#  10. make test-integration (real-QEMU live tests)
+#  11. tracked-file hygiene (no generated artifacts tracked by git)
+#  12. no lingering QEMU process using onyx.iso / onyx-usb.img (report/fail, never kill)
 #
 # It never counts a skipped/missing test target as success: required targets
-# must exist, and each `make` step must exit zero.
+# must exist, and each `make` step must exit zero. KVM and UEFI smoke steps are
+# optional only when the host lacks KVM/OVMF; when available they must pass.
 
 set -eu
 
@@ -50,8 +55,18 @@ have_make_target() {
 
 [ -f Makefile ] || die "Makefile not found in repository root: $(pwd)"
 
+require_markers() {
+    log=$1
+    shift
+    [ -f "$log" ] || die "missing serial log: $log"
+    for marker in "$@"; do
+        grep -qF -- "$marker" "$log" || die "serial log $log is missing required marker: $marker"
+    done
+}
+
 step "preflight: Makefile targets"
-for target in clean iso run-serial test test-integration; do
+for target in clean iso usb run-serial run-serial-kvm run-serial-uefi \
+    run-debug-kvm debug-kvm test test-integration; do
     have_make_target "$target" || die "Makefile has no '$target' target; lead must wire it before verification"
 done
 
@@ -67,6 +82,12 @@ if [ -z "$SELFTEST_TARGET" ]; then
 fi
 printf 'selftest target: make %s\n' "$SELFTEST_TARGET"
 
+step "POSIX shell syntax check (sh -n scripts/*.sh)"
+for script in scripts/*.sh; do
+    sh -n "$script" || die "POSIX shell syntax error in $script"
+done
+echo "shell syntax OK"
+
 step "clean build outputs (make clean)"
 make clean
 
@@ -77,6 +98,54 @@ make iso
 step "serial boot check (make run-serial)"
 make run-serial
 [ -f build/logs/serial.log ] || die "serial log build/logs/serial.log is missing"
+require_markers build/logs/serial.log \
+    "BAREMETAL: ONYX serial boot OK" \
+    "Paging enabled" \
+    "timer IRQ ok" \
+    "VFS files:" \
+    "ring3: init complete, status=42" \
+    "workload started"
+
+step "raw USB/disk image (make usb)"
+make usb
+[ -s build/onyx-usb.img ] || die "make usb succeeded but build/onyx-usb.img is missing or empty"
+cmp -s build/onyx.iso build/onyx-usb.img || die "build/onyx-usb.img does not match build/onyx.iso"
+echo "USB image OK (build/onyx-usb.img)"
+
+if sh scripts/check_kvm.sh >/dev/null 2>&1; then
+    step "KVM serial boot check (make run-serial-kvm)"
+    make run-serial-kvm
+    require_markers build/logs/serial-kvm.log \
+        "BAREMETAL: ONYX serial boot OK" \
+        "Paging enabled" \
+        "timer IRQ ok" \
+        "VFS files:" \
+        "ring3: init complete, status=42" \
+        "workload started"
+    KVM_RESULT="OK (make run-serial-kvm)"
+else
+    kvm_reason=$(sh scripts/check_kvm.sh 2>&1 || true)
+    step "KVM serial boot check (skipped: KVM unavailable)"
+    printf '%s\n' "$kvm_reason"
+    KVM_RESULT="SKIPPED (KVM unavailable)"
+fi
+
+if firmware=$(sh scripts/find_ovmf.sh 2>/dev/null); then
+    step "UEFI serial boot check (make run-serial-uefi)"
+    printf 'OVMF firmware: %s\n' "$firmware"
+    make run-serial-uefi
+    require_markers build/logs/serial-uefi.log \
+        "BAREMETAL: ONYX serial boot OK" \
+        "Paging enabled" \
+        "timer IRQ ok" \
+        "VFS files:" \
+        "ring3: init complete, status=42" \
+        "workload started"
+    UEFI_RESULT="OK (make run-serial-uefi)"
+else
+    step "UEFI serial boot check (skipped: OVMF firmware not found)"
+    UEFI_RESULT="SKIPPED (OVMF firmware not found)"
+fi
 
 step "exception selftests (make $SELFTEST_TARGET)"
 make "$SELFTEST_TARGET"
@@ -105,12 +174,12 @@ if [ -n "$tracked_bad" ]; then
 fi
 echo "no generated artifacts or caches tracked"
 
-step "check for lingering QEMU processes using onyx.iso"
-# Match only QEMU processes referencing the BAREMETAL: ONYX ISO; never kill anything.
-leftovers=$(ps -eo pid=,args= 2>/dev/null | grep -E '[q]emu-system-x86_64.*onyx\.iso' || true)
+step "check for lingering QEMU processes using onyx.iso or onyx-usb.img"
+# Match only QEMU processes referencing BAREMETAL: ONYX boot images; never kill anything.
+leftovers=$(ps -eo pid=,args= 2>/dev/null | grep -E '[q]emu-system-x86_64.*(onyx\.iso|onyx-usb\.img)' || true)
 if [ -n "$leftovers" ]; then
     printf '%s\n' "$leftovers" >&2
-    die "QEMU process(es) still using an BAREMETAL: ONYX ISO; verify harness cleanup (not killing automatically)"
+    die "QEMU process(es) still using a BAREMETAL: ONYX boot image; verify harness cleanup (not killing automatically)"
 fi
 
 STEP=done
@@ -118,6 +187,9 @@ printf '\n========================================\n'
 printf 'BAREMETAL: ONYX verification: PASS\n'
 printf '  clean build + ISO:          OK\n'
 printf '  serial boot check:          OK\n'
+printf '  raw USB/disk image:         OK (build/onyx-usb.img)\n'
+printf '  KVM smoke check:            %s\n' "$KVM_RESULT"
+printf '  UEFI smoke check:           %s\n' "$UEFI_RESULT"
 printf '  exception selftests:        OK (%s)\n' "$SELFTEST_TARGET"
 printf '  unit tests:                 OK\n'
 printf '  real-QEMU integration:      OK\n'
