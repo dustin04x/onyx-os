@@ -1,9 +1,10 @@
-/* 256-entry IDT with present interrupt gates for vectors 0-31.
- * Vector 8 (#DF) uses IST1. Dispatcher prints the full trap frame and halts. */
+/* 256-entry IDT: present interrupt gates for exceptions 0-31, remapped PIC
+ * IRQs 32-47 and a DPL3 int 0x80 syscall gate. Vector 8 (#DF) uses IST1. */
 #include <stdint.h>
 
 #include "cpu.h"
 #include "idt.h"
+#include "irq.h"
 #include "serial.h"
 
 struct idt_entry {
@@ -20,14 +21,17 @@ _Static_assert(sizeof(struct idt_entry) == 16, "unexpected IDT entry size");
 
 static struct idt_entry idt[256] __attribute__((aligned(16)));
 
-extern uint64_t isr_stub_table[32];
+extern uint64_t isr_stub_table[48];
+extern void isr_stub_128(void);
 
-static void idt_set_gate(int vector, uint64_t handler, uint8_t ist)
+static void idt_set_gate(int vector, uint64_t handler, uint8_t ist,
+                         uint8_t dpl)
 {
     idt[vector].offset_low = (uint16_t)(handler & 0xFFFFu);
     idt[vector].selector = 0x08;
     idt[vector].ist = (uint8_t)(ist & 0x7u);
-    idt[vector].type_attr = 0x8E; /* present, DPL0, 64-bit interrupt gate */
+    /* present, DPL, 64-bit interrupt gate */
+    idt[vector].type_attr = (uint8_t)(0x8E | ((dpl & 0x3u) << 5));
     idt[vector].offset_mid = (uint16_t)((handler >> 16) & 0xFFFFu);
     idt[vector].offset_high = (uint32_t)(handler >> 32);
     idt[vector].zero = 0;
@@ -41,15 +45,31 @@ void idt_init(void)
             p[j] = 0;
     }
 
-    for (int v = 0; v < 32; v++) {
+    for (int v = 0; v < 48; v++) {
         uint8_t ist = (v == 8) ? 1 : 0;
-        idt_set_gate(v, isr_stub_table[v], ist);
+        idt_set_gate(v, isr_stub_table[v], ist, 0);
     }
+    /* int 0x80 syscall gate must be callable from ring 3. */
+    idt_set_gate(0x80, (uint64_t)(uintptr_t)isr_stub_128, 0, 3);
 
     struct idtr desc;
     desc.limit = (uint16_t)(sizeof(idt) - 1);
     desc.base = (uint64_t)idt;
     cpu_load_idt(&desc);
+}
+
+void interrupt_dispatch(struct trap_frame *frame)
+{
+    if (frame->vector == 0x80) {
+        syscall_dispatch(frame);
+        return;
+    }
+    if (frame->vector >= PIC1_IRQ_BASE &&
+        frame->vector < PIC1_IRQ_BASE + 16) {
+        irq_dispatch(frame);
+        return;
+    }
+    trap_dispatch(frame);
 }
 
 static uint64_t read_cr2(void)

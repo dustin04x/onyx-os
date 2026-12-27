@@ -15,6 +15,7 @@
 #include "mem.h"
 #include "bootinfo.h"
 #include "limine.h"
+#include "irq.h"
 #include "serial.h"
 #include "workload.h"
 
@@ -472,6 +473,19 @@ void paging_init(const struct bootinfo *info)
 void paging_continuation(void)
 {
     serial_write("Paging enabled: running on ONYX page tables\n");
+
+    /* Phase 1 selftest: remap PIC, program PIT at 100 Hz, wait for ticks. */
+    pic_init();
+    pit_init(100);
+    pic_unmask(0);
+    interrupts_enable();
+    timer_wait_ticks(5);
+    uint64_t ticks = timer_ticks();
+    interrupts_disable();
+    serial_write("timer IRQ ok: ticks=");
+    serial_write_dec(ticks);
+    serial_write(" at 100 Hz\n");
+
     serial_write("workload started\n");
     workload_loop();
     serial_halt_forever();

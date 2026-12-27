@@ -19,6 +19,11 @@ struct trap_frame {
 };
 
 void idt_init(void);
+void interrupt_dispatch(struct trap_frame *frame);
 void trap_dispatch(struct trap_frame *frame) __attribute__((noreturn));
+
+/* Syscall handler invoked for vector 0x80; returns normally after modifying
+ * the saved frame (typically rax). */
+void syscall_dispatch(struct trap_frame *frame);
 
 #endif

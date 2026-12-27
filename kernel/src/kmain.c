@@ -44,8 +44,9 @@ void kmain(void)
     serial_write("GDT loaded (code=0x08 data=0x10 tss=0x18)\n");
 
     idt_init();
-    serial_write("IDT loaded (256 entries, vectors 0-31 present, #DF=IST1)\n");
-    serial_write("PIC remains masked; interrupts disabled\n");
+    serial_write("IDT loaded (256 entries, exceptions 0-31, IRQs 32-47, "
+                 "syscall 0x80, #DF=IST1)\n");
+    serial_write("PIC masked; interrupts disabled until paging\n");
 
     struct bootinfo info;
     bootinfo_collect(&info);
