@@ -30,6 +30,25 @@ KERNEL_C_SRCS := $(wildcard kernel/src/*.c)
 KERNEL_OBJS := $(patsubst kernel/src/%.S,$(OBJ_DIR)/%.o,$(KERNEL_ASM_SRCS)) \
 	$(patsubst kernel/src/%.c,$(OBJ_DIR)/%.o,$(KERNEL_C_SRCS))
 
+# Freestanding userspace init program built as an ELF at 0x400000.
+USER_DIR := user
+USER_ELF := $(BUILD_DIR)/user.elf
+USER_OBJ_DIR := $(BUILD_DIR)/user-obj
+USER_ASM_SRCS := $(wildcard user/src/*.S)
+USER_C_SRCS := $(wildcard user/src/*.c)
+USER_OBJS := $(patsubst user/src/%.S,$(USER_OBJ_DIR)/%.o,$(USER_ASM_SRCS)) \
+	$(patsubst user/src/%.c,$(USER_OBJ_DIR)/%.o,$(USER_C_SRCS))
+USER_ASFLAGS := -g -m64 -mno-red-zone -fno-pic -fno-pie
+USER_CFLAGS := -std=gnu11 -g -O2 -Wall -Wextra -Werror \
+	-ffreestanding -fno-builtin -fno-stack-protector -fno-stack-check -fno-lto \
+	-m64 -mcmodel=small -mno-red-zone -fno-pic -fno-pie \
+	-mno-mmx -mno-sse -mno-sse2 -mno-80387 -mno-avx \
+	-fno-asynchronous-unwind-tables -fno-unwind-tables -fno-omit-frame-pointer \
+	-I$(USER_DIR)/include
+USER_LDFLAGS := -nostdlib -static -no-pie \
+	-Wl,--build-id=none -Wl,-z,max-page-size=0x1000 \
+	-Wl,-T,$(USER_DIR)/user.ld -Wl,-Map,$(BUILD_DIR)/user.map
+
 GDB_HOST ?= 127.0.0.1
 GDB_PORT ?= 1234
 PYTHON ?= .venv/bin/python
@@ -82,8 +101,21 @@ $(KERNEL_ELF): $(KERNEL_OBJS) kernel/linker.ld
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(LDFLAGS) -o $@ $(KERNEL_OBJS)
 
-$(ISO): $(KERNEL_ELF) kernel/limine.conf scripts/make_iso.sh scripts/verify_limine.sh $(LIMINE_FILES) $(LIMINE_TOOL)
+$(USER_OBJ_DIR)/%.o: user/src/%.S
+	@mkdir -p $(USER_OBJ_DIR)
+	$(CC) $(USER_ASFLAGS) -MMD -MP -c $< -o $@
+
+$(USER_OBJ_DIR)/%.o: user/src/%.c
+	@mkdir -p $(USER_OBJ_DIR)
+	$(CC) $(USER_CFLAGS) -MMD -MP -c $< -o $@
+
+$(USER_ELF): $(USER_OBJS) user/user.ld
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(USER_LDFLAGS) -o $@ $(USER_OBJS)
+
+$(ISO): $(KERNEL_ELF) $(USER_ELF) kernel/limine.conf user/hello.txt scripts/make_iso.sh scripts/verify_limine.sh $(LIMINE_FILES) $(LIMINE_TOOL)
 	BUILD_DIR="$(BUILD_DIR)" ISO="$(ISO)" KERNEL_ELF="$(KERNEL_ELF)" \
+		USER_ELF="$(USER_ELF)" HELLO_TXT="user/hello.txt" \
 		LIMINE_DIR="$(LIMINE_DIR)" sh scripts/make_iso.sh
 
 # Exception selftest images live under their own directories and never touch
@@ -100,8 +132,9 @@ $(SELFTEST_UD_DIR)/kernel.elf: $(SELFTEST_UD_OBJS) kernel/linker.ld
 	@mkdir -p $(SELFTEST_UD_DIR)
 	$(CC) $(SELFTEST_LDFLAGS) -Wl,-Map,$(SELFTEST_UD_DIR)/kernel.map -o $@ $(SELFTEST_UD_OBJS)
 
-$(SELFTEST_UD_DIR)/onyx.iso: $(SELFTEST_UD_DIR)/kernel.elf kernel/limine.conf scripts/make_iso.sh scripts/verify_limine.sh $(LIMINE_FILES) $(LIMINE_TOOL)
+$(SELFTEST_UD_DIR)/onyx.iso: $(SELFTEST_UD_DIR)/kernel.elf $(USER_ELF) kernel/limine.conf user/hello.txt scripts/make_iso.sh scripts/verify_limine.sh $(LIMINE_FILES) $(LIMINE_TOOL)
 	BUILD_DIR="$(SELFTEST_UD_DIR)" ISO="$@" KERNEL_ELF="$(SELFTEST_UD_DIR)/kernel.elf" \
+		USER_ELF="$(USER_ELF)" HELLO_TXT="user/hello.txt" \
 		LIMINE_DIR="$(LIMINE_DIR)" sh scripts/make_iso.sh
 
 $(SELFTEST_GP_DIR)/obj/%.o: kernel/src/%.S
@@ -116,8 +149,9 @@ $(SELFTEST_GP_DIR)/kernel.elf: $(SELFTEST_GP_OBJS) kernel/linker.ld
 	@mkdir -p $(SELFTEST_GP_DIR)
 	$(CC) $(SELFTEST_LDFLAGS) -Wl,-Map,$(SELFTEST_GP_DIR)/kernel.map -o $@ $(SELFTEST_GP_OBJS)
 
-$(SELFTEST_GP_DIR)/onyx.iso: $(SELFTEST_GP_DIR)/kernel.elf kernel/limine.conf scripts/make_iso.sh scripts/verify_limine.sh $(LIMINE_FILES) $(LIMINE_TOOL)
+$(SELFTEST_GP_DIR)/onyx.iso: $(SELFTEST_GP_DIR)/kernel.elf $(USER_ELF) kernel/limine.conf user/hello.txt scripts/make_iso.sh scripts/verify_limine.sh $(LIMINE_FILES) $(LIMINE_TOOL)
 	BUILD_DIR="$(SELFTEST_GP_DIR)" ISO="$@" KERNEL_ELF="$(SELFTEST_GP_DIR)/kernel.elf" \
+		USER_ELF="$(USER_ELF)" HELLO_TXT="user/hello.txt" \
 		LIMINE_DIR="$(LIMINE_DIR)" sh scripts/make_iso.sh
 
 selftest: $(SELFTEST_UD_DIR)/onyx.iso $(SELFTEST_GP_DIR)/onyx.iso
@@ -142,4 +176,4 @@ verify:
 clean:
 	rm -rf $(BUILD_DIR)
 
--include $(KERNEL_OBJS:.o=.d) $(SELFTEST_UD_OBJS:.o=.d) $(SELFTEST_GP_OBJS:.o=.d)
+-include $(KERNEL_OBJS:.o=.d) $(USER_OBJS:.o=.d) $(SELFTEST_UD_OBJS:.o=.d) $(SELFTEST_GP_OBJS:.o=.d)

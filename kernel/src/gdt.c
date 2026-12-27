@@ -61,6 +61,12 @@ void gdt_init(void)
     /* 0x10: kernel data, present, DPL0, G=1. */
     gdt[2] = 0x00CF92000000FFFFULL;
 
+    /* 0x28 (index 5): 64-bit user code (DPL3, selector 0x2b). */
+    gdt[5] = 0x00AFFA000000FFFFULL;
+
+    /* 0x30 (index 6): user data (DPL3, selector 0x33). */
+    gdt[6] = 0x00CFF2000000FFFFULL;
+
     /* Clear TSS (entry.S already zeroed .bss; this keeps it explicit). */
     uint8_t *raw = (uint8_t *)&tss;
     for (uint64_t i = 0; i < (uint64_t)sizeof(tss); i++)

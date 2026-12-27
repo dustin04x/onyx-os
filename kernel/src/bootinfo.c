@@ -35,6 +35,15 @@ static volatile struct limine_executable_address_request executable_address_requ
     .response = 0,
 };
 
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_module_request module_request = {
+    .id = LIMINE_MODULE_REQUEST_ID,
+    .revision = 0,
+    .response = 0,
+    .internal_module_count = 0,
+    .internal_modules = 0,
+};
+
 void bootinfo_collect(struct bootinfo *info)
 {
     *info = (struct bootinfo){0};
@@ -57,6 +66,13 @@ void bootinfo_collect(struct bootinfo *info)
         info->executable_available = 1;
         info->executable_physical_base = exec->physical_base;
         info->executable_virtual_base = exec->virtual_base;
+    }
+
+    struct limine_module_response *modules = module_request.response;
+    if (modules != 0 && modules->modules != 0) {
+        info->modules_available = 1;
+        info->module_count = modules->module_count;
+        info->modules = modules->modules;
     }
 
     struct limine_memmap_response *memmap = memmap_request.response;
@@ -132,4 +148,8 @@ void bootinfo_print(const struct bootinfo *info)
     } else {
         serial_write("Memmap: unavailable\n");
     }
+
+    serial_write("Modules: ");
+    serial_write_dec(info->module_count);
+    serial_write("\n");
 }

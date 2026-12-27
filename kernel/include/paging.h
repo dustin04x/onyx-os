@@ -56,6 +56,11 @@ int paging_unmap_page(uint64_t va);
  * and writes *pa_out on success; -1 if unmapped. */
 int paging_virt_to_phys(uint64_t va, uint64_t *pa_out);
 
+/* Verify that [va, va+len) lies in user-accessible mapped pages; if write is
+ * nonzero also require write permission at every level. Returns 0 if valid,
+ * -1 otherwise. */
+int paging_check_user_access(uint64_t va, size_t len, int write);
+
 /* Physical address of the kernel PML4 (for CR3 switches). */
 uint64_t paging_pml4_phys(void);
 

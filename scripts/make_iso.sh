@@ -10,6 +10,8 @@ die() {
 BUILD_DIR=${BUILD_DIR:-build}
 ISO=${ISO:-$BUILD_DIR/onyx.iso}
 KERNEL_ELF=${KERNEL_ELF:-$BUILD_DIR/kernel.elf}
+USER_ELF=${USER_ELF:-$BUILD_DIR/user.elf}
+HELLO_TXT=${HELLO_TXT:-user/hello.txt}
 LIMINE_DIR=${LIMINE_DIR:-third_party/limine}
 # The staging directory is deleted with rm -rf; keep it a safe relative path.
 case "$BUILD_DIR" in
@@ -50,7 +52,7 @@ case "$BUILD_DIR/" in
 esac
 STAGE="$BUILD_DIR/isodir"
 
-for f in "$KERNEL_ELF" kernel/limine.conf \
+for f in "$KERNEL_ELF" "$USER_ELF" "$HELLO_TXT" kernel/limine.conf \
     "$LIMINE_DIR/limine-bios.sys" "$LIMINE_DIR/limine-bios-cd.bin" \
     "$LIMINE_DIR/limine-uefi-cd.bin" "$LIMINE_DIR/BOOTX64.EFI" \
     "$LIMINE_DIR/limine"; do
@@ -68,6 +70,8 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE/EFI/BOOT" "$(dirname "$ISO")"
 
 cp "$KERNEL_ELF" "$STAGE/kernel.elf"
+cp "$USER_ELF" "$STAGE/init.elf"
+cp "$HELLO_TXT" "$STAGE/hello.txt"
 cp kernel/limine.conf "$STAGE/limine.conf"
 cp "$LIMINE_DIR/limine-bios.sys" "$STAGE/limine-bios.sys"
 cp "$LIMINE_DIR/limine-bios-cd.bin" "$STAGE/limine-bios-cd.bin"

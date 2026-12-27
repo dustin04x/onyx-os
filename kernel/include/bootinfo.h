@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 struct limine_memmap_entry;
+struct limine_file;
 
 /* Verified Limine boot information and concise serial summary. */
 struct bootinfo {
@@ -26,6 +27,10 @@ struct bootinfo {
     uint64_t usable_bytes;
     uint64_t reserved_regions;
     uint64_t reserved_bytes;
+
+    int modules_available;
+    uint64_t module_count;
+    struct limine_file **modules;
 };
 
 void bootinfo_collect(struct bootinfo *info);

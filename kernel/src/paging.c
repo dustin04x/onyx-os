@@ -17,6 +17,7 @@
 #include "limine.h"
 #include "irq.h"
 #include "serial.h"
+#include "user.h"
 #include "workload.h"
 
 #define PT_ENTRIES      512
@@ -45,6 +46,7 @@ static struct page_table *g_pdpt_hhdm;
 static struct page_table *g_pd_hhdm;
 
 static uint64_t g_pml4_pa;
+static const struct bootinfo *g_bootinfo;
 
 /* Bump allocator state (physical addresses). */
 static uint64_t g_next_free_pa;
@@ -334,6 +336,39 @@ int paging_virt_to_phys(uint64_t va, uint64_t *pa_out)
     return -1;
 }
 
+int paging_check_user_access(uint64_t va, size_t len, int write)
+{
+    if (!g_pml4)
+        return -1;
+    if (len == 0)
+        return 0;
+    if (va >= (1ULL << 47) || va + len < va || va + len > (1ULL << 47))
+        return -1;
+
+    uint64_t first = va & ~(PAGE_SIZE - 1);
+    uint64_t last = (va + len - 1) & ~(PAGE_SIZE - 1);
+    for (uint64_t page = first; ; page += PAGE_SIZE) {
+        struct page_table *table = g_pml4;
+        for (int level = 0; level < 4; level++) {
+            uint64_t idx = (page >> (39 - level * 9)) & 0x1ff;
+            uint64_t entry = table->entries[idx];
+            if ((entry & PAGE_PRESENT) == 0 ||
+                (entry & PAGE_USER) == 0)
+                return -1;
+            if (write && (entry & PAGE_WRITE) == 0)
+                return -1;
+            if (level == 3)
+                break;
+            if (entry & PAGE_HUGE)
+                return -1;
+            table = pt_from_pa(entry & PTE_ADDR_MASK);
+        }
+        if (page == last)
+            break;
+    }
+    return 0;
+}
+
 uint64_t paging_pml4_phys(void)
 {
     return g_pml4_pa;
@@ -348,6 +383,7 @@ uint64_t paging_hhdm_offset(void)
 
 void paging_init(const struct bootinfo *info)
 {
+    g_bootinfo = info;
     g_hhdm_offset = info->hhdm_offset;
 
     if (!info->hhdm_available || (g_hhdm_offset & (GIG_PAGE_SIZE - 1)) != 0) {
@@ -485,6 +521,13 @@ void paging_continuation(void)
     serial_write("timer IRQ ok: ticks=");
     serial_write_dec(ticks);
     serial_write(" at 100 Hz\n");
+
+    /* Phase 2/3/4 demo: run the ring-3 init ELF from the initrd VFS.
+     * The user program exits through SYS_EXIT, returning here with IF=0. */
+    int user_status = user_run(g_bootinfo);
+    serial_write("ring3: init complete, status=");
+    serial_write_dec((uint64_t)user_status);
+    serial_write("\n");
 
     serial_write("workload started\n");
     workload_loop();
