@@ -53,7 +53,8 @@ _STOP_WATCHPOINT_FIELDS = (
 )
 
 
-def _normalize_watchpoint_kind(kind: str) -> str:
+def normalize_watchpoint_kind(kind: str) -> str:
+    """Return the canonical watchpoint kind (write/read/access)."""
     if not isinstance(kind, str):
         raise ValueError("watchpoint kind must be one of: write, read, access")
     normalized = _WATCHPOINT_ALIASES.get(kind.casefold())
@@ -378,7 +379,7 @@ class Target:
     ) -> None:
         """Set an RSP hardware watchpoint (``Z2`` write, ``Z3`` read, ``Z4`` access)."""
         self._require_stopped()
-        normalized = _normalize_watchpoint_kind(kind)
+        normalized = normalize_watchpoint_kind(kind)
         if not isinstance(address, int) or isinstance(address, bool) or address < 0:
             raise ValueError("watchpoint address must be a non-negative integer")
         if not isinstance(length, int) or isinstance(length, bool) or length <= 0:
@@ -402,7 +403,7 @@ class Target:
     async def remove_watchpoint(self, address: int, kind: str = "write") -> None:
         """Remove an active hardware watchpoint."""
         self._require_stopped()
-        normalized = _normalize_watchpoint_kind(kind)
+        normalized = normalize_watchpoint_kind(kind)
         if not isinstance(address, int) or isinstance(address, bool) or address < 0:
             raise ValueError("watchpoint address must be a non-negative integer")
         key = (address, normalized)
@@ -434,7 +435,7 @@ class Target:
             return replace(reply, reason="paused")
         reported_swbreak = "swbreak" in reply.fields
         rip = self.registers.get("rip") if self.registers is not None else None
-        if reported_swbreak or rip in self._breakpoints:
+        if reported_swbreak or (reply.signal == 5 and rip in self._breakpoints):
             return replace(reply, reason="breakpoint")
         return reply
 

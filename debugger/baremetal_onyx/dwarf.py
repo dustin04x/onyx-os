@@ -12,7 +12,9 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
+import math
 import re
+import struct
 
 from elftools.common.exceptions import ELFError
 from elftools.dwarf.dwarf_expr import DWARFExprParser
@@ -35,6 +37,26 @@ MAX_VARIABLE_BYTES = 1 << 16
 
 # Keep UI snapshots bounded when debug info describes huge arrays.
 MAX_ARRAY_ELEMENTS = 256
+
+# Bound malformed or hostile location expressions.
+MAX_EXPRESSION_OPS = 4096
+MAX_EXPRESSION_STACK = 256
+
+_DWARF_CONST_OPS = frozenset(
+    {
+        "DW_OP_const",
+        "DW_OP_constu",
+        "DW_OP_consts",
+        "DW_OP_const1u",
+        "DW_OP_const1s",
+        "DW_OP_const2u",
+        "DW_OP_const2s",
+        "DW_OP_const4u",
+        "DW_OP_const4s",
+        "DW_OP_const8u",
+        "DW_OP_const8s",
+    }
+)
 
 # x86-64 System V / DWARF register numbering used by GCC and QEMU.
 _DWARF_REGISTER_NAMES: dict[int, str] = {
@@ -538,6 +560,13 @@ def _truncating_div(a: int, b: int) -> int:
     return -quotient if (a < 0) != (b < 0) else quotient
 
 
+def _bounded(value: int, bits: int, op_name: str) -> int:
+    """Reject expression values that cannot fit the target address width."""
+    if value < -(1 << (bits - 1)) or value > (1 << bits) - 1:
+        raise DwarfError(f"arithmetic overflow in {op_name}")
+    return value
+
+
 async def evaluate_expression(
     ops: Sequence[ExprOp],
     *,
@@ -548,34 +577,51 @@ async def evaluate_expression(
     pointer_size: int = 8,
 ) -> EvalResult:
     """Evaluate a DWARF expression to an address, immediate, or register value."""
+    if pointer_size < 1 or pointer_size > 8:
+        raise DwarfError(f"unsupported target pointer size: {pointer_size}")
+    bits = pointer_size * 8
+    address_mask = (1 << bits) - 1
+    if len(ops) > MAX_EXPRESSION_OPS:
+        raise DwarfError(
+            f"DWARF expression has too many operations ({len(ops)} > {MAX_EXPRESSION_OPS})"
+        )
     stack: list[int] = []
     stack_value = False
     total = len(ops)
     for index, op in enumerate(ops):
         name = op.name
         args = op.args
+        if len(stack) > MAX_EXPRESSION_STACK:
+            raise DwarfError(
+                f"DWARF expression stack too deep (limit {MAX_EXPRESSION_STACK})"
+            )
         if name == "DW_OP_nop":
             continue
         if name == "DW_OP_addr":
             if not args:
                 raise DwarfError("DW_OP_addr is missing its address operand")
-            stack.append(int(args[0]))
+            stack.append(
+                _bounded(int(args[0]), bits, name)
+                & address_mask
+            )
             continue
         if name == "DW_OP_lit" or name.startswith("DW_OP_lit"):
             match = re.fullmatch(r"DW_OP_lit(\d+)", name)
             if match:
                 stack.append(int(match.group(1)))
                 continue
-        if name.startswith("DW_OP_const"):
+        if name in _DWARF_CONST_OPS:
             if not args:
                 raise DwarfError(f"{name} is missing its constant operand")
-            stack.append(int(args[0]))
+            stack.append(_bounded(int(args[0]), bits, name))
             continue
         if name == "DW_OP_plus_uconst":
             if not args:
                 raise DwarfError("DW_OP_plus_uconst is missing its operand")
             (value,) = _pop_stack(stack, 1, name)
-            stack.append(value + int(args[0]))
+            stack.append(
+                _bounded(value + int(args[0]), bits, name)
+            )
             continue
         reg_match = re.fullmatch(r"DW_OP_reg(\d+)", name)
         if reg_match or name == "DW_OP_regx":
@@ -603,14 +649,16 @@ async def evaluate_expression(
                 if len(args) < 2:
                     raise DwarfError("DW_OP_bregx is missing operands")
                 regnum, offset = int(args[0]), int(args[1])
-            stack.append(_register_value(registers, regnum) + offset)
+            stack.append(
+                _bounded(_register_value(registers, regnum) + offset, bits, name)
+            )
             continue
         if name == "DW_OP_call_frame_cfa":
             if cfa is None:
                 raise DwarfError(
                     "DW_OP_call_frame_cfa requires CFI frame information for this PC"
                 )
-            stack.append(int(cfa))
+            stack.append(_bounded(int(cfa), bits, name) & address_mask)
             continue
         if name == "DW_OP_fbreg":
             if not args:
@@ -623,7 +671,7 @@ async def evaluate_expression(
                 base = int(cfa)
             else:
                 base = int(frame_base)
-            stack.append(base + int(args[0]))
+            stack.append(_bounded(base + int(args[0]), bits, name))
             continue
         if name == "DW_OP_stack_value":
             if not stack:
@@ -680,12 +728,13 @@ async def evaluate_expression(
                 a, b = _pop_stack(stack, 2, name)
                 stack.extend((b, a))
             elif name == "DW_OP_rot":
+                # [a, b, c] (top c) -> [c, a, b] (top b)
                 a, b, c = _pop_stack(stack, 3, name)
-                stack.extend((b, c, a))
+                stack.extend((c, a, b))
             else:
                 if not args:
                     raise DwarfError("DW_OP_pick is missing its operand")
-                if len(stack) <= args[0]:
+                if args[0] < 0 or len(stack) <= args[0]:
                     raise DwarfError("DWARF expression stack underflow in DW_OP_pick")
                 stack.append(stack[-1 - int(args[0])])
             continue
@@ -725,12 +774,20 @@ async def evaluate_expression(
                 result = a | b
             elif name == "DW_OP_xor":
                 result = a ^ b
-            elif name == "DW_OP_shl":
-                result = a << b if b >= 0 else 0
-            elif name == "DW_OP_shr":
-                result = (a & ((1 << (pointer_size * 8)) - 1)) >> b if b >= 0 else 0
-            elif name == "DW_OP_shra":
-                result = a >> b if b >= 0 else 0
+            elif name in ("DW_OP_shl", "DW_OP_shr", "DW_OP_shra"):
+                if b < 0 or b >= bits:
+                    raise DwarfError(
+                        f"shift count {b} out of range in {name} (width {bits})"
+                    )
+                if name == "DW_OP_shl":
+                    result = ((a & address_mask) << b) & address_mask
+                elif name == "DW_OP_shr":
+                    result = (a & address_mask) >> b
+                else:
+                    signed_a = a & address_mask
+                    if signed_a >= (1 << (bits - 1)):
+                        signed_a -= 1 << bits
+                    result = signed_a >> b
             elif name == "DW_OP_eq":
                 result = int(a == b)
             elif name == "DW_OP_ne":
@@ -743,19 +800,24 @@ async def evaluate_expression(
                 result = int(a > b)
             else:
                 result = int(a >= b)
-            stack.append(result)
+            stack.append(_bounded(result, bits, name))
             continue
         if name in ("DW_OP_neg", "DW_OP_not", "DW_OP_abs"):
             (value,) = _pop_stack(stack, 1, name)
             if name == "DW_OP_neg":
-                stack.append(-value)
+                result = -value
             elif name == "DW_OP_not":
-                stack.append(~value)
+                result = ~value
             else:
-                stack.append(abs(value))
+                result = abs(value)
+            stack.append(_bounded(result, bits, name))
             continue
         raise DwarfError(f"unsupported DWARF expression operation: {name}")
 
+    if len(stack) > MAX_EXPRESSION_STACK:
+        raise DwarfError(
+            f"DWARF expression stack too deep (limit {MAX_EXPRESSION_STACK})"
+        )
     if stack_value:
         if not stack:
             raise DwarfError("DW_OP_stack_value has an empty stack")
@@ -777,6 +839,45 @@ def _require_bytes(data: bytes, size: int | None, what: str) -> bytes:
     return data[:size]
 
 
+def _format_float(raw: bytes) -> str:
+    if len(raw) == 4:
+        value = struct.unpack("<f", raw)[0]
+    elif len(raw) == 8:
+        value = struct.unpack("<d", raw)[0]
+    else:
+        raise DwarfError(
+            f"unsupported floating-point width: {len(raw)} bytes "
+            "(only IEEE-754 32/64-bit values are supported)"
+        )
+    return repr(value)
+
+
+def _format_complex_float(raw: bytes) -> str:
+    if len(raw) == 8:
+        real, imag = struct.unpack("<ff", raw)
+    elif len(raw) == 16:
+        real, imag = struct.unpack("<dd", raw)
+    else:
+        raise DwarfError(
+            f"unsupported complex floating-point width: {len(raw)} bytes "
+            "(only pairs of IEEE-754 32/64-bit values are supported)"
+        )
+    sign = "-" if math.copysign(1.0, imag) < 0 else "+"
+    return f"{real!r}{sign}{abs(imag)!r}i"
+
+
+def _format_scalar_encoding(
+    encoding: int | None, raw: bytes
+) -> str | None:
+    if encoding == 2:
+        return "true" if int.from_bytes(raw, "little") else "false"
+    if encoding == 4:
+        return _format_float(raw)
+    if encoding == 3:
+        return _format_complex_float(raw)
+    return None
+
+
 def _format_immediate(type_info: TypeInfo, value: int) -> str:
     kind = type_info.kind
     if kind == "pointer":
@@ -785,11 +886,16 @@ def _format_immediate(type_info: TypeInfo, value: int) -> str:
     if kind in ("base", "enum"):
         size = type_info.byte_size
         if size is None or size <= 0:
+            if type_info.encoding in (3, 4):
+                raise DwarfError(f"{type_info.name} has no known byte size")
             return str(value)
         bits = size * 8
         masked = value & ((1 << bits) - 1)
-        if type_info.encoding == 2:
-            return "true" if masked else "false"
+        if type_info.encoding in (2, 3, 4):
+            raw = masked.to_bytes(size, "little")
+            formatted = _format_scalar_encoding(type_info.encoding, raw)
+            if formatted is not None:
+                return formatted
         if type_info.signed:
             if masked >= (1 << (bits - 1)):
                 masked -= 1 << bits
@@ -801,12 +907,20 @@ def _format_immediate(type_info: TypeInfo, value: int) -> str:
     raise DwarfError(f"cannot format value of unsupported type {type_info.name!r}")
 
 
-def format_value(type_info: TypeInfo | None, data: bytes, *, depth: int = 0) -> str:
+def format_value(
+    type_info: TypeInfo | None,
+    data: bytes,
+    *,
+    depth: int = 0,
+    budget: list[int] | None = None,
+) -> str:
     """Format target bytes according to a resolved DWARF type."""
     if type_info is None:
         raise DwarfError("variable has no DWARF type information")
     if depth > 16:
         return "<...>"
+    if budget is None:
+        budget = [MAX_ARRAY_ELEMENTS]
     kind = type_info.kind
     if kind == "pointer":
         size = type_info.byte_size or 8
@@ -815,12 +929,11 @@ def format_value(type_info: TypeInfo | None, data: bytes, *, depth: int = 0) -> 
     if kind in ("base", "enum"):
         size = type_info.byte_size
         raw = _require_bytes(data, size, type_info.name)
-        if type_info.encoding == 2:
-            return "true" if int.from_bytes(raw, "little") else "false"
+        formatted = _format_scalar_encoding(type_info.encoding, raw)
+        if formatted is not None:
+            return formatted
         signed = bool(type_info.signed)
         value = int.from_bytes(raw, "little", signed=signed)
-        if type_info.encoding is not None and type_info.encoding in (3, 4):
-            return f"0x{value:x}"
         return str(value)
     if kind == "array":
         element = type_info.element
@@ -838,16 +951,23 @@ def format_value(type_info: TypeInfo | None, data: bytes, *, depth: int = 0) -> 
             raise DwarfError(f"array {type_info.name} has no element data")
         truncated = total > MAX_ARRAY_ELEMENTS
         if truncated:
-            shown = MAX_ARRAY_ELEMENTS
+            shown = min(MAX_ARRAY_ELEMENTS, budget[0])
+            budget[0] -= shown
+            if shown <= 0:
+                return f"[... ({total} elements)]"
             parts = [
                 format_value(
                     element,
                     raw[index * element.byte_size : (index + 1) * element.byte_size],
                     depth=depth + 1,
+                    budget=budget,
                 )
                 for index in range(shown)
             ]
-            return "[" + ", ".join(parts) + f", ... ({total} elements)]"
+            suffix = f", ... ({total} elements)]"
+            if shown < MAX_ARRAY_ELEMENTS:
+                suffix = f", ... ({total} elements, truncated)]"
+            return "[" + ", ".join(parts) + suffix
 
         def render(offset: int, dim_index: int, count: int) -> tuple[str, int]:
             dim = dimensions[dim_index] if dim_index < len(dimensions) else None
@@ -856,12 +976,17 @@ def format_value(type_info: TypeInfo | None, data: bytes, *, depth: int = 0) -> 
             if dim_index == len(dimensions) - 1 or dim is None:
                 items: list[str] = []
                 for index in range(count):
+                    if budget[0] <= 0:
+                        items.append("...")
+                        break
+                    budget[0] -= 1
                     start = offset + index * element.byte_size
                     items.append(
                         format_value(
                             element,
                             raw[start : start + element.byte_size],
                             depth=depth + 1,
+                            budget=budget,
                         )
                     )
                 return "[" + ", ".join(items) + "]", offset + count * element.byte_size
@@ -876,6 +1001,9 @@ def format_value(type_info: TypeInfo | None, data: bytes, *, depth: int = 0) -> 
             groups: list[str] = []
             cursor = offset
             for _ in range(count):
+                if budget[0] <= 0:
+                    groups.append("...")
+                    break
                 text, cursor = render(cursor, dim_index + 1, sub_count)
                 groups.append(text)
             return "[" + ", ".join(groups) + "]", cursor
@@ -906,6 +1034,7 @@ def format_value(type_info: TypeInfo | None, data: bytes, *, depth: int = 0) -> 
                     member.type,
                     raw[member.offset:end],
                     depth=depth + 1,
+                    budget=budget,
                 )
             except DwarfError as exc:
                 text = f"<{exc}>"

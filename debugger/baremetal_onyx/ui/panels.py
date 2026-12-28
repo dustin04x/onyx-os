@@ -89,9 +89,14 @@ class CfgPanel(Static):
             return
         if snapshot.cfg.message and not snapshot.cfg.blocks:
             self.update(
-                Text(
-                    sanitize_text(snapshot.cfg.message),
-                    style=rich_style("stale" if _is_stale(snapshot) else "error"),
+                _finish_panel(
+                    [
+                        Text(
+                            sanitize_text(snapshot.cfg.message),
+                            style=rich_style("error"),
+                        )
+                    ],
+                    snapshot,
                 )
             )
             return
@@ -119,9 +124,14 @@ class RegistersPanel(Static):
             return
         if snapshot.registers_error:
             self.update(
-                Text(
-                    sanitize_text(snapshot.registers_error),
-                    style=rich_style("stale" if _is_stale(snapshot) else "error"),
+                _finish_panel(
+                    [
+                        Text(
+                            sanitize_text(snapshot.registers_error),
+                            style=rich_style("error"),
+                        )
+                    ],
+                    snapshot,
                 )
             )
             return
@@ -204,9 +214,14 @@ class MemoryPanel(Static):
             return
         if memory.error:
             self.update(
-                Text(
-                    sanitize_text(memory.error),
-                    style=rich_style("stale" if _is_stale(snapshot) else "error"),
+                _finish_panel(
+                    [
+                        Text(
+                            sanitize_text(memory.error),
+                            style=rich_style("error"),
+                        )
+                    ],
+                    snapshot,
                 )
             )
             return
@@ -239,9 +254,14 @@ class VariablesPanel(Static):
             return
         if snapshot.variables_error:
             self.update(
-                Text(
-                    sanitize_text(snapshot.variables_error),
-                    style=rich_style("stale" if _is_stale(snapshot) else "error"),
+                _finish_panel(
+                    [
+                        Text(
+                            sanitize_text(snapshot.variables_error),
+                            style=rich_style("error"),
+                        )
+                    ],
+                    snapshot,
                 )
             )
             return

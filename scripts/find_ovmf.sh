@@ -16,7 +16,18 @@ die() {
     exit 1
 }
 
+validate_override_path() {
+    name=$1
+    value=$2
+    case "$value" in
+        *[[:space:]]*|*,*)
+            die "$name path must not contain whitespace or commas: $value"
+            ;;
+    esac
+}
+
 if [ -n "${ONYX_OVMF_FIRMWARE:-}" ]; then
+    validate_override_path ONYX_OVMF_FIRMWARE "$ONYX_OVMF_FIRMWARE"
     [ -f "$ONYX_OVMF_FIRMWARE" ] || die "ONYX_OVMF_FIRMWARE not found: $ONYX_OVMF_FIRMWARE"
     printf 'bios %s\n' "$ONYX_OVMF_FIRMWARE"
     exit 0
@@ -26,6 +37,8 @@ if [ -n "${ONYX_OVMF_CODE:-}" ] || [ -n "${ONYX_OVMF_VARS:-}" ]; then
     if [ -z "${ONYX_OVMF_CODE:-}" ] || [ -z "${ONYX_OVMF_VARS:-}" ]; then
         die "set both ONYX_OVMF_CODE and ONYX_OVMF_VARS for split pflash firmware"
     fi
+    validate_override_path ONYX_OVMF_CODE "$ONYX_OVMF_CODE"
+    validate_override_path ONYX_OVMF_VARS "$ONYX_OVMF_VARS"
     [ -f "$ONYX_OVMF_CODE" ] || die "ONYX_OVMF_CODE not found: $ONYX_OVMF_CODE"
     [ -f "$ONYX_OVMF_VARS" ] || die "ONYX_OVMF_VARS not found: $ONYX_OVMF_VARS"
     printf 'pflash %s %s\n' "$ONYX_OVMF_CODE" "$ONYX_OVMF_VARS"

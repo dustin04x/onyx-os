@@ -41,11 +41,14 @@ struct elf64_phdr {
 } __attribute__((packed));
 
 #define PT_LOAD 1
-#define USER_PAGE_FLAGS (PAGE_PRESENT | PAGE_WRITE | PAGE_USER)
+#define PF_X 0x1u
+#define PF_W 0x2u
+#define PF_R 0x4u
 
 struct user_mapping {
     uint64_t va;
     uint64_t pa;
+    uint64_t flags;
 };
 
 struct user_program {
@@ -91,26 +94,60 @@ static uint64_t align_up(uint64_t x)
     return (x + PAGE_SIZE_4K - 1) & ~(PAGE_SIZE_4K - 1);
 }
 
-static int user_map_page(struct user_program *prog, uint64_t va,
-                         uint64_t *pa_out)
+static uint64_t user_flags_for_segment(uint32_t p_flags)
 {
-    uint64_t existing;
-    if (paging_virt_to_phys(va, &existing) == 0) {
+    uint64_t flags = PAGE_PRESENT | PAGE_USER;
+    if (p_flags & PF_W)
+        flags |= PAGE_WRITE;
+    if (!(p_flags & PF_X) && paging_nx_enabled())
+        flags |= PAGE_NX;
+    return flags;
+}
+
+static int user_map_page(struct user_program *prog, uint64_t va,
+                         uint64_t flags, uint64_t *pa_out)
+{
+    if ((flags & PAGE_WRITE) && !(flags & PAGE_NX) && paging_nx_enabled())
+        return -1; /* Enforce W^X when NX is available. */
+
+    for (uint64_t i = 0; i < prog->map_count; i++) {
+        struct user_mapping *mapping = &prog->maps[i];
+        if (mapping->va != va)
+            continue;
+
+        uint64_t merged = PAGE_PRESENT | PAGE_USER;
+        if ((mapping->flags & PAGE_WRITE) || (flags & PAGE_WRITE))
+            merged |= PAGE_WRITE;
+        if ((mapping->flags & PAGE_NX) && (flags & PAGE_NX))
+            merged |= PAGE_NX;
+        if ((merged & PAGE_WRITE) && !(merged & PAGE_NX) &&
+            paging_nx_enabled())
+            return -1;
+        if (merged != mapping->flags) {
+            if (paging_map_page(va, mapping->pa, merged) != 0)
+                return -1;
+            mapping->flags = merged;
+        }
         if (pa_out)
-            *pa_out = existing;
+            *pa_out = mapping->pa;
         return 0;
     }
+
+    uint64_t existing;
+    if (paging_virt_to_phys(va, &existing) == 0)
+        return -1; /* Refuse to adopt a mapping not owned by this process. */
     if (prog->map_count >= USER_MAX_MAPPINGS)
         return -1;
     uint64_t pa = page_alloc();
     if (!pa)
         return -1;
-    if (paging_map_page(va, pa, USER_PAGE_FLAGS) != 0) {
+    if (paging_map_page(va, pa, flags) != 0) {
         page_free(pa);
         return -1;
     }
     prog->maps[prog->map_count].va = va;
     prog->maps[prog->map_count].pa = pa;
+    prog->maps[prog->map_count].flags = flags;
     prog->map_count++;
     if (pa_out)
         *pa_out = pa;
@@ -119,6 +156,9 @@ static int user_map_page(struct user_program *prog, uint64_t va,
 
 static int user_load_elf(const struct vfs_file *file, struct user_program *prog)
 {
+    if (!prog)
+        return -1;
+    memset(prog, 0, sizeof(*prog));
     if (!file || !file->data || file->size < sizeof(struct elf64_ehdr))
         return -1;
     const uint8_t *image = (const uint8_t *)file->data;
@@ -139,13 +179,16 @@ static int user_load_elf(const struct vfs_file *file, struct user_program *prog)
             file->size - eh->e_phoff)
         return -1;
 
-    memset(prog, 0, sizeof(*prog));
+    uint64_t loaded_segments = 0;
+    int entry_executable = 0;
 
     for (uint16_t i = 0; i < eh->e_phnum; i++) {
         const struct elf64_phdr *ph = (const struct elf64_phdr *)
             (image + eh->e_phoff + (uint64_t)i * sizeof(*ph));
         if (ph->p_type != PT_LOAD || ph->p_memsz == 0)
             continue;
+        if ((ph->p_flags & PF_W) && (ph->p_flags & PF_X))
+            return -1; /* Reject writable/executable segments (W^X). */
         if (ph->p_vaddr < 0x1000 || ph->p_vaddr >= USER_ADDR_LIMIT ||
             ph->p_memsz > USER_ADDR_LIMIT - ph->p_vaddr)
             return -1;
@@ -159,9 +202,10 @@ static int user_load_elf(const struct vfs_file *file, struct user_program *prog)
         if (end > USER_ADDR_LIMIT)
             return -1;
 
+        uint64_t seg_flags = user_flags_for_segment(ph->p_flags);
         for (uint64_t va = start; va < end; va += PAGE_SIZE_4K) {
             uint64_t pa;
-            if (user_map_page(prog, va, &pa) != 0)
+            if (user_map_page(prog, va, seg_flags, &pa) != 0)
                 return -1;
 
             /* Copy the intersection of this page with the segment's file
@@ -179,16 +223,26 @@ static int user_load_elf(const struct vfs_file *file, struct user_program *prog)
                 memcpy(dst, src, (size_t)(copy_hi - copy_lo));
             }
         }
+
+        loaded_segments++;
+        if ((ph->p_flags & PF_X) && eh->e_entry >= ph->p_vaddr &&
+            eh->e_entry < ph->p_vaddr + ph->p_memsz)
+            entry_executable = 1;
     }
 
-    if (eh->e_entry < 0x1000 || eh->e_entry >= USER_ADDR_LIMIT)
+    if (loaded_segments == 0 || !entry_executable ||
+        eh->e_entry < 0x1000 || eh->e_entry >= USER_ADDR_LIMIT)
         return -1;
     prog->entry = eh->e_entry;
 
-    /* Map the user stack (zeroed pages). */
+    /* Map the user stack (zeroed, writable, non-executable pages). */
+    uint64_t stack_flags = PAGE_PRESENT | PAGE_USER | PAGE_WRITE;
+    if (paging_nx_enabled())
+        stack_flags |= PAGE_NX;
     uint64_t stack_base = USER_STACK_TOP - USER_STACK_PAGES * PAGE_SIZE_4K;
     for (uint64_t i = 0; i < USER_STACK_PAGES; i++) {
-        if (user_map_page(prog, stack_base + i * PAGE_SIZE_4K, 0) != 0)
+        if (user_map_page(prog, stack_base + i * PAGE_SIZE_4K, stack_flags,
+                          0) != 0)
             return -1;
     }
     prog->stack_top = USER_STACK_TOP;
@@ -216,6 +270,7 @@ int user_run(const struct bootinfo *info)
     }
 
     struct user_program prog;
+    memset(&prog, 0, sizeof(prog));
     if (user_load_elf(init, &prog) != 0) {
         serial_write("ERROR: failed to load /init.elf\n");
         user_cleanup(&prog);

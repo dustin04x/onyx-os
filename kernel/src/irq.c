@@ -33,8 +33,23 @@ static volatile uint64_t g_timer_ticks;
 static volatile uint8_t g_spurious_irq7;
 static volatile uint8_t g_spurious_irq15;
 
+static int cpu_has_apic(void)
+{
+    uint32_t eax = 0, ebx, ecx, edx;
+    __asm__ volatile("cpuid"
+                     : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx));
+    if (eax < 1)
+        return 0;
+    eax = 1;
+    __asm__ volatile("cpuid"
+                     : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx));
+    return (edx & (1u << 9)) != 0;
+}
+
 static void local_apic_disable(void)
 {
+    if (!cpu_has_apic())
+        return;
     uint32_t lo, hi;
     __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0x1Bu));
     lo &= ~(1u << 11);

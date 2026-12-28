@@ -41,9 +41,8 @@ uint64_t page_alloc(void);
 /* Return a 4 KB physical page to the free list. */
 void page_free(uint64_t pa);
 
-/* Simple kernel allocations. kmalloc returns a zeroed page-aligned region;
- * kfree releases pages allocated by page_alloc/kmalloc when size is known to
- * be a single page (larger allocations are tracked in a small header set). */
+/* Simple kernel allocations. kmalloc returns a zeroed page-aligned region
+ * and records its page count in a header; kfree releases every page. */
 void *kmalloc(size_t size);
 void kfree(void *p);
 
@@ -63,6 +62,9 @@ int paging_check_user_access(uint64_t va, size_t len, int write);
 
 /* Physical address of the kernel PML4 (for CR3 switches). */
 uint64_t paging_pml4_phys(void);
+
+/* Nonzero when EFER.NXE was enabled during paging_init(). */
+int paging_nx_enabled(void);
 
 /* Kernel virtual <-> physical helpers for low kernel mappings. */
 uint64_t paging_hhdm_offset(void);

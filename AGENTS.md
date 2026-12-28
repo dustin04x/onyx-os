@@ -86,6 +86,6 @@ Makefile targets currently defined: `all`, `iso`, `usb`, `run-serial`, `run-seri
 ## Authoritative sources
 
 - `DEVELOPMENT.md` — plan revision 3, M0–M8 and Phases 0–8 status, decisions, verification log.
-- `.github/workflows/ci.yml` — Ubuntu/Python 3.12 CI running `make verify` under TCG and uploading `build/logs` on failure.
+- `.github/workflows/ci.yml` — Ubuntu/Python 3.12 CI running `make verify` under TCG and uploading `build/logs` and `build/test-logs` on failure.
 - `README.md` — implemented build, run, debugger, and verification usage.
 - `scripts/verify.sh` — required Makefile target list and hygiene checks.

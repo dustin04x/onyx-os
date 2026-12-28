@@ -352,7 +352,8 @@ async def test_evaluate_expression_stack_and_immediate_ops() -> None:
         (ops(("DW_OP_lit5", ()), ("DW_OP_lit9", ()), ("DW_OP_drop", ()), ("DW_OP_stack_value", ())), 5),
         (ops(("DW_OP_lit2", ()), ("DW_OP_lit9", ()), ("DW_OP_over", ()), ("DW_OP_plus", ()), ("DW_OP_stack_value", ())), 11),
         (ops(("DW_OP_lit2", ()), ("DW_OP_lit9", ()), ("DW_OP_swap", ()), ("DW_OP_minus", ()), ("DW_OP_stack_value", ())), 7),
-        (ops(("DW_OP_lit1", ()), ("DW_OP_lit2", ()), ("DW_OP_lit3", ()), ("DW_OP_rot", ()), ("DW_OP_stack_value", ())), 1),
+        (ops(("DW_OP_lit1", ()), ("DW_OP_lit2", ()), ("DW_OP_lit3", ()), ("DW_OP_rot", ()), ("DW_OP_stack_value", ())), 2),
+        (ops(("DW_OP_lit1", ()), ("DW_OP_lit2", ()), ("DW_OP_lit3", ()), ("DW_OP_rot", ()), ("DW_OP_drop", ()), ("DW_OP_drop", ()), ("DW_OP_stack_value", ())), 3),
         (ops(("DW_OP_lit10", ()), ("DW_OP_lit20", ()), ("DW_OP_lit30", ()), ("DW_OP_pick", 2), ("DW_OP_stack_value", ())), 10),
         (ops(("DW_OP_lit4", ()), ("DW_OP_neg", ()), ("DW_OP_abs", ()), ("DW_OP_stack_value", ())), 4),
         (ops(("DW_OP_lit0", ()), ("DW_OP_not", ()), ("DW_OP_stack_value", ())), -1),
@@ -453,6 +454,11 @@ async def test_evaluate_expression_errors_are_explicit() -> None:
         (ops(("DW_OP_constu", 1), ("DW_OP_plus_uconst", ())), "missing its operand"),
         (ops(("DW_OP_lit1", ()), ("DW_OP_pick", 4)), "underflow"),
         (ops(("DW_OP_breg5", ())), "missing its offset"),
+        (ops(("DW_OP_const_type", 0)), "unsupported DWARF expression"),
+        (ops(("DW_OP_constu", 1), ("DW_OP_constu", 64), ("DW_OP_shl", ())), "shift count"),
+        (ops(("DW_OP_constu", 1 << 63), ("DW_OP_constu", 2), ("DW_OP_mul", ())), "overflow"),
+        (ops(*(((("DW_OP_lit1", ())),) * 257)), "too deep"),
+        (ops(*(((("DW_OP_nop", ())),) * 4097)), "too many operations"),
     ]
     for expression, message in cases:
         with pytest.raises(DwarfError, match=message):
@@ -627,12 +633,41 @@ def test_format_value_supports_common_types() -> None:
     assert format_value(opaque_type, b"\x01\x02") == "<struct Hidden 0x201>"
     assert format_value(int_type, b"\x00\x00\x00\x00", depth=17) == "<...>"
 
+    float_type = TypeInfo("base", "float", 4, signed=True, encoding=4)
+    double_type = TypeInfo("base", "double", 8, signed=True, encoding=4)
+    complex_float = TypeInfo("base", "float _Complex", 8, signed=True, encoding=3)
+    complex_double = TypeInfo("base", "double _Complex", 16, signed=True, encoding=3)
+    assert format_value(float_type, b"\x00\x00\xc0\x3f") == "1.5"
+    assert format_value(double_type, b"\x00\x00\x00\x00\x00\x00\xf0\x3f") == "1.0"
+    assert format_value(
+        complex_float,
+        b"\x00\x00\x80\x3f\x00\x00\x00\x40",
+    ) == "1.0+2.0i"
+    assert format_value(
+        complex_double,
+        b"\x00\x00\x00\x00\x00\x00\xf0\x3f"
+        + b"\x00\x00\x00\x00\x00\x00\xf0\xbf",
+    ) == "1.0-1.0i"
+
     big_array = TypeInfo(
         "array", "int[300]", 1200, element=int_type, dimensions=(300,)
     )
     rendered = format_value(big_array, b"\x01\x00\x00\x00" * 300)
     assert rendered.startswith("[1, 1, 1")
     assert rendered.endswith("... (300 elements)]")
+
+    nested = TypeInfo(
+        "array",
+        "int[20][20]",
+        1600,
+        element=TypeInfo(
+            "array", "int[20]", 80, element=int_type, dimensions=(20,)
+        ),
+        dimensions=(20,),
+    )
+    nested_text = format_value(nested, b"\x01\x00\x00\x00" * 400)
+    assert nested_text.count("1") <= 256
+    assert "..." in nested_text
 
     bitfield = TypeInfo(
         "struct",
@@ -672,6 +707,16 @@ def test_format_value_reports_bad_types_and_short_data() -> None:
         format_value(TypeInfo("unknown", "mystery"), b"\x00")
     with pytest.raises(DwarfError, match="no byte size"):
         format_value(TypeInfo("opaque", "opaque"), b"\x00")
+    with pytest.raises(DwarfError, match="floating-point width"):
+        format_value(
+            TypeInfo("base", "long double", 16, encoding=4),
+            b"\x00" * 16,
+        )
+    with pytest.raises(DwarfError, match="complex floating-point width"):
+        format_value(
+            TypeInfo("base", "float _Complex", 12, encoding=3),
+            b"\x00" * 12,
+        )
 
 
 def test_dwarf_rejects_missing_stripped_and_invalid_files(

@@ -82,6 +82,8 @@ if [ -z "$SELFTEST_TARGET" ]; then
 fi
 printf 'selftest target: make %s\n' "$SELFTEST_TARGET"
 
+[ -x .venv/bin/python ] || die "missing executable .venv/bin/python; create .venv and install requirements-dev.txt first"
+
 step "POSIX shell syntax check (sh -n scripts/*.sh)"
 for script in scripts/*.sh; do
     sh -n "$script" || die "POSIX shell syntax error in $script"
@@ -90,6 +92,8 @@ echo "shell syntax OK"
 
 step "clean build outputs (make clean)"
 make clean
+# The Limine host tool is ignored and must be rebuilt from the verified sources.
+rm -f -- third_party/limine/limine third_party/limine/limine.exe third_party/limine/*.o
 
 step "build ISO (make iso)"
 make iso
@@ -130,7 +134,20 @@ else
     KVM_RESULT="SKIPPED (KVM unavailable)"
 fi
 
-if firmware=$(sh scripts/find_ovmf.sh 2>/dev/null); then
+if [ -n "${ONYX_OVMF_FIRMWARE:-}" ] || [ -n "${ONYX_OVMF_CODE:-}" ] || [ -n "${ONYX_OVMF_VARS:-}" ]; then
+    firmware=$(sh scripts/find_ovmf.sh) || die "explicit OVMF override is invalid (see find_ovmf.sh error above)"
+    step "UEFI serial boot check (make run-serial-uefi)"
+    printf 'OVMF firmware: %s\n' "$firmware"
+    make run-serial-uefi
+    require_markers build/logs/serial-uefi.log \
+        "BAREMETAL: ONYX serial boot OK" \
+        "Paging enabled" \
+        "timer IRQ ok" \
+        "VFS files:" \
+        "ring3: init complete, status=42" \
+        "workload started"
+    UEFI_RESULT="OK (make run-serial-uefi)"
+elif firmware=$(sh scripts/find_ovmf.sh 2>/dev/null); then
     step "UEFI serial boot check (make run-serial-uefi)"
     printf 'OVMF firmware: %s\n' "$firmware"
     make run-serial-uefi
@@ -160,13 +177,14 @@ step "tracked-file hygiene"
 command -v git >/dev/null 2>&1 || die "git not found; cannot check repository hygiene"
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "not a git work tree; cannot check repository hygiene"
 
-if git ls-files -- build .venv | grep -q .; then
-    git ls-files -- build .venv >&2
+tracked=$(git ls-files) || die "git ls-files failed; cannot check repository hygiene"
+if printf '%s\n' "$tracked" | grep -E '^(build|\.venv)(/|$)' >/dev/null; then
+    printf '%s\n' "$tracked" | grep -E '^(build|\.venv)(/|$)' >&2
     die "generated paths under build/ or .venv/ are tracked by git"
 fi
 
-tracked_bad=$(git ls-files | grep -E \
-    '(^|/)(__pycache__|\.pytest_cache|htmlcov)(/|$)|(^|/)\.coverage$|\.py[cod]$|\.log$|(^|/)third_party/limine/limine(\.exe)?$' \
+tracked_bad=$(printf '%s\n' "$tracked" | grep -E \
+    '(^|/)(__pycache__|\.pytest_cache|htmlcov|dist|\.ruff_cache|\.mypy_cache)(/|$)|\.egg-info(/|$)|\.egg-link$|(^|/)\.coverage$|\.py[cod]$|\.log$|(^|/)third_party/limine/(limine(\.exe)?|.*\.o)$' \
     || true)
 if [ -n "$tracked_bad" ]; then
     printf '%s\n' "$tracked_bad" >&2
@@ -176,7 +194,9 @@ echo "no generated artifacts or caches tracked"
 
 step "check for lingering QEMU processes using onyx.iso or onyx-usb.img"
 # Match only QEMU processes referencing BAREMETAL: ONYX boot images; never kill anything.
-leftovers=$(ps -eo pid=,args= 2>/dev/null | grep -E '[q]emu-system-x86_64.*(onyx\.iso|onyx-usb\.img)' || true)
+command -v ps >/dev/null 2>&1 || die "ps not found; cannot check for lingering QEMU processes"
+ps_out=$(ps -eo pid=,args=) || die "ps failed; cannot check for lingering QEMU processes"
+leftovers=$(printf '%s\n' "$ps_out" | grep -E '[q]emu-system-x86_64.*(onyx\.iso|onyx-usb\.img)' || true)
 if [ -n "$leftovers" ]; then
     printf '%s\n' "$leftovers" >&2
     die "QEMU process(es) still using a BAREMETAL: ONYX boot image; verify harness cleanup (not killing automatically)"

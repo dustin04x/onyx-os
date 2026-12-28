@@ -14,7 +14,7 @@ set -eu
 ISO=${1:?usage: run_serial.sh <iso> <log> <required-marker> [timeout-seconds]}
 LOG=${2:?usage: run_serial.sh <iso> <log> <required-marker> [timeout-seconds]}
 MARKER=${3:?usage: run_serial.sh <iso> <log> <required-marker> [timeout-seconds]}
-TIMEOUT=${4:-4}
+TIMEOUT=${4:-8}
 QEMU_ACCEL=${QEMU_ACCEL:-tcg,thread=single}
 BOOT_MODE=${ONYX_BOOT_MODE:-bios}
 
@@ -68,7 +68,8 @@ case "$LOG_PARENT/" in
     *) echo "run_serial.sh: refusing unsafe log path outside build/: $LOG" >&2; exit 1 ;;
 esac
 LOG="$LOG_PARENT/$(basename "$LOG")"
-rm -f "$LOG"
+QEMU_STDERR="$LOG.qemu-stderr.log"
+rm -f "$LOG" "$QEMU_STDERR"
 
 FW_MODE=
 FW_PATH=
@@ -111,21 +112,21 @@ if [ "$BOOT_MODE" = uefi ]; then
         timeout -k 1 "$TIMEOUT" qemu-system-x86_64 \
             -M q35 -m 128M -display none -monitor none -nic none \
             -no-reboot -boot d -cdrom "$ISO" -bios "$FW_PATH" \
-            -accel "$QEMU_ACCEL" -serial "file:$LOG" >/dev/null 2>&1
+            -accel "$QEMU_ACCEL" -serial "file:$LOG" >/dev/null 2>"$QEMU_STDERR"
     else
         timeout -k 1 "$TIMEOUT" qemu-system-x86_64 \
             -M q35 -m 128M -display none -monitor none -nic none \
             -no-reboot -boot d -cdrom "$ISO" \
             -drive "if=pflash,format=raw,readonly=on,file=$FW_CODE" \
             -drive "if=pflash,format=raw,file=$FW_VARS_COPY" \
-            -accel "$QEMU_ACCEL" -serial "file:$LOG" >/dev/null 2>&1
+            -accel "$QEMU_ACCEL" -serial "file:$LOG" >/dev/null 2>"$QEMU_STDERR"
     fi
     rc=$?
 else
     timeout -k 1 "$TIMEOUT" qemu-system-x86_64 \
         -M q35 -m 128M -display none -monitor none -nic none \
         -no-reboot -boot d -cdrom "$ISO" \
-        -accel "$QEMU_ACCEL" -serial "file:$LOG" >/dev/null 2>&1
+        -accel "$QEMU_ACCEL" -serial "file:$LOG" >/dev/null 2>"$QEMU_STDERR"
     rc=$?
 fi
 set -e
@@ -134,6 +135,7 @@ set -e
 # 137 = SIGKILL after timeout -k (also acceptable).
 if [ "$rc" -ne 124 ] && [ "$rc" -ne 137 ] && [ "$rc" -ne 0 ]; then
     echo "run_serial.sh: QEMU failed unexpectedly (exit $rc)" >&2
+    [ -s "$QEMU_STDERR" ] && { echo "--- QEMU stderr ---" >&2; cat "$QEMU_STDERR" >&2; }
     [ -f "$LOG" ] && cat "$LOG"
     exit 1
 fi

@@ -113,7 +113,7 @@ Host Python:
 
 - Python 3.14 (tested with 3.14.10) in a project-local `.venv`, with pinned
   dependencies from `requirements-dev.txt` (Textual 8.2.8, Capstone 5.0.9,
-  pyelftools 0.33, pytest 9.2.0).
+  pyelftools 0.33, pytest 9.2.0, pytest-asyncio 1.5.0).
 - Do **not** install these into the system Python. Always use `.venv/bin/python`
   or activate the venv.
 
@@ -164,9 +164,10 @@ device or disk (`build/onyx-usb.img`):
 make usb
 ```
 
-`make usb` validates the ISO's MBR/GPT metadata and copies it inside `build/`;
-it never opens or writes a block device itself, and prints a `dd` command you
-can review. Boot from physical hardware has not been tested on this project.
+`make usb` validates the ISO's size, MBR boot signature and nonempty partition
+table, then copies it byte-identically inside `build/`; it never opens or
+writes a block device itself, and prints a `dd` command you can review. Boot
+from physical hardware has not been tested on this project.
 
 `make clean` removes `build/` (kernel/user objects, ELFs, ISO, USB image, staged
 ISO directory, logs, kernel map). It does **not** remove `.venv/` or
@@ -175,9 +176,11 @@ ISO directory, logs, kernel map). It does **not** remove `.venv/` or
 ## Running the kernel
 
 Serial boot check — bounded QEMU run, serial log to `build/logs/serial.log`,
-printed to the terminal; succeeds only when the expected boot markers are
-present. A healthy boot demonstrates paging, the 100 Hz timer IRQ, the VFS
-listing, ring-3 init completing with status 42 and the kernel workload starting:
+printed to the terminal; succeeds when the `serial boot OK` marker is present.
+`make verify` additionally requires all boot markers (`Paging enabled`,
+`timer IRQ ok`, `VFS files:`, `ring3: init complete, status=42`,
+`workload started`), demonstrating paging, the 100 Hz timer IRQ, the VFS,
+ring-3 init and the kernel workload:
 
 ```fish
 make run-serial
@@ -292,7 +295,9 @@ text input.
   new address.
 - **Running state is stale:** while the target runs, register, memory and
   disassembly content is marked stale/dimmed rather than presented as live.
-  Only pause (and quit) are active.
+  Target-changing actions (continue, step, breakpoint, cursor/RIP navigation,
+  memory/register writes, watchpoints) are disabled. Pause (F6/`p`), Reconnect
+  (F4/`r`), panel switching (`1`–`7`/Tab), and Quit (`q`) remain active.
 - **Disconnected/connecting:** no target snapshot is kept; panels show explicit
   placeholders ("no data"), never old values as if live.
 - **Memory:** hex + ASCII, read/write while stopped. The default view is raw
@@ -309,8 +314,8 @@ text input.
   debugger caches the original bytes and overlays them in disassembly so `0xCC`
   is never displayed as code. `t` toggles an 8-byte hardware write watchpoint at
   the disassembly cursor; the controller also supports hardware write/read/access
-  watchpoints (`Z2`/`Z3`/`Z4`). The 0W/0R/0A stop replies are classified and shown
-  in the status line. Detach removes all active breakpoints and watchpoints.
+  watchpoints (`Z2`/`Z3`/`Z4`). Watchpoint stop replies (`watch`/`rwatch`/`awatch`)
+  are classified and shown in the status line. Detach removes all active breakpoints and watchpoints.
   Hardware slots are limited by the emulated CPU, so the target may reject
   additional watchpoints with a clear error.
 - **DWARF variables:** the **VARIABLES** panel reads DWARF from the kernel ELF,
@@ -339,16 +344,16 @@ text input.
   variable evaluation. Missing QEMU, ISO or tools fail; tests never skip as a
   pass.
 - **Exception selftests** (`make selftest`, also `make run-selftest`): builds and runs separate self-test images for `#UD` (no
-  hardware error code) and `#GP` (with error code), checks serial markers and
-  timeout, and confirms each prints the expected vector and return frame then
-  halts. Normal images contain no deliberate traps.
-- **Serial boot check** (`make run-serial`): bounded QEMU run; passes only when
-  all expected boot markers appear in `build/logs/serial.log` (`serial boot OK`,
-  `Paging enabled`, `timer IRQ ok`, `VFS files:`,
-  `ring3: init complete, status=42`, `workload started`).
+  hardware error code) and `#GP` (with error code), checks the expected vector
+  marker and that the handler halted; the handler also prints the saved
+  RIP/CS/RFLAGS/RSP frame and registers. Normal images contain no deliberate traps.
+- **Serial boot check** (`make run-serial`): bounded QEMU run; passes when
+  `serial boot OK` appears in `build/logs/serial.log`. `make verify` requires
+  that marker plus `Paging enabled`, `timer IRQ ok`, `VFS files:`,
+  `ring3: init complete, status=42`, and `workload started`.
 - **CI:** `.github/workflows/ci.yml` runs `make verify` under TCG on Ubuntu
-  with Python 3.12 and uploads `build/logs` when a run fails. KVM is not
-  required in CI.
+  with Python 3.12 and uploads `build/logs` and `build/test-logs` when a run
+  fails. KVM is not required in CI.
 
 ### `make verify`
 
@@ -390,7 +395,8 @@ only after every step succeeds.
 Kernel / system scope (deliberate, see `DEVELOPMENT.md`):
 
 - Implemented: 4-level paging with 4 KiB kernel pages and 2 MiB huge pages for
-  the HHDM, a physical page allocator, remapped 8259 PIC (vectors 32–47) and
+  the HHDM (one page directory, so up to 1 GiB of physical memory; larger RAM is
+  rejected with an explicit error), a physical page allocator, remapped 8259 PIC (vectors 32–47) and
   100 Hz PIT timer, a single ring-3 init ELF loaded from Limine modules with
   int `0x80` syscalls, a read-only module-backed VFS and a minimal userspace
   libc. Ring-3 `write`, `exit`, `ticks`, `yield`, `getpid`, `open`, `read` and
@@ -453,8 +459,9 @@ Debugger boundaries:
   qemu-system-x86_64 -M q35 -m 128M -display none -monitor none -nic none -no-reboot -boot d -cdrom build/onyx.iso -accel tcg,thread=single -serial stdio
   ```
 
-  `run-serial` exiting via `timeout` (status 124) is expected — the kernel is
-  designed to loop forever after booting.
+  `timeout` terminating QEMU with status 124 (or 137 after `-k 1`) is expected
+  — the kernel is designed to loop forever after booting; `make run-serial`
+  still exits 0 when the serial marker is present.
 - **`qemu-system-x86_64: command not found` or missing `xorriso`/`timeout`:**
   install the host packages listed in Prerequisites; these are kernel/build
   dependencies, not Python packages.
@@ -476,15 +483,16 @@ Debugger boundaries:
   point the scripts at firmware with `ONYX_OVMF_FIRMWARE` (combined image) or
   `ONYX_OVMF_CODE` + `ONYX_OVMF_VARS` (split code/variables files).
   `scripts/find_ovmf.sh` prints the selected firmware.
-- **`make usb` fails:** it requires a built, validated `build/onyx.iso` with a
-  valid hybrid MBR/GPT layout; re-run `make iso`. The output is
+- **`make usb` fails:** it requires a built `build/onyx.iso` with a valid MBR
+  boot signature and nonempty partition table; re-run `make iso`. The output is
   `build/onyx-usb.img`; review the printed `dd` command before writing any
   physical device yourself.
 - **`make verify` fails at "no rule to make target":** a required target is
   missing from the Makefile or the selftest target has a different name; align
   it in the Makefile (`scripts/verify.sh` accepts `selftest` or `run-selftest`).
 - **CI fails or logs are needed:** GitHub Actions runs `make verify` under TCG
-  with Python 3.12; failed runs upload `build/logs` as an artifact.
+  with Python 3.12; failed runs upload `build/logs` and `build/test-logs` as an
+  artifact.
 
 ## Development notes
 

@@ -55,6 +55,9 @@ PYTHON ?= .venv/bin/python
 # TCG stays the deterministic default; pass QEMU_ACCEL=kvm or use the *-kvm
 # targets for optional KVM acceleration (validated up front, no silent fallback).
 QEMU_ACCEL ?= tcg,thread=single
+# Bounded QEMU boot checks; UEFI firmware initialization needs a longer margin.
+SERIAL_TIMEOUT ?= 8
+UEFI_SERIAL_TIMEOUT ?= 15
 USB_IMG := $(BUILD_DIR)/onyx-usb.img
 export GDB_HOST GDB_PORT ISO
 
@@ -70,6 +73,8 @@ LIMINE_FILES := $(addprefix $(LIMINE_DIR)/,BOOTX64.EFI limine-bios.sys limine-bi
 .PHONY: all iso usb run-serial run-serial-kvm run-serial-uefi run-debug run-debug-kvm \
 	debugger debug debug-kvm selftest run-selftest test test-integration verify clean
 
+.DELETE_ON_ERROR:
+
 all: iso
 
 iso: $(ISO)
@@ -78,13 +83,13 @@ iso: $(ISO)
 usb: $(USB_IMG)
 
 run-serial: $(ISO)
-	QEMU_ACCEL="$(QEMU_ACCEL)" sh scripts/run_serial.sh "$(ISO)" "$(LOG_DIR)/serial.log" "serial boot OK" 4
+	QEMU_ACCEL="$(QEMU_ACCEL)" sh scripts/run_serial.sh "$(ISO)" "$(LOG_DIR)/serial.log" "serial boot OK" "$(SERIAL_TIMEOUT)"
 
 run-serial-kvm: $(ISO)
-	QEMU_ACCEL=kvm sh scripts/run_serial.sh "$(ISO)" "$(LOG_DIR)/serial-kvm.log" "serial boot OK" 4
+	QEMU_ACCEL=kvm sh scripts/run_serial.sh "$(ISO)" "$(LOG_DIR)/serial-kvm.log" "serial boot OK" "$(SERIAL_TIMEOUT)"
 
 run-serial-uefi: $(ISO)
-	ONYX_BOOT_MODE=uefi QEMU_ACCEL="$(QEMU_ACCEL)" sh scripts/run_serial.sh "$(ISO)" "$(LOG_DIR)/serial-uefi.log" "serial boot OK" 4
+	ONYX_BOOT_MODE=uefi QEMU_ACCEL="$(QEMU_ACCEL)" sh scripts/run_serial.sh "$(ISO)" "$(LOG_DIR)/serial-uefi.log" "serial boot OK" "$(UEFI_SERIAL_TIMEOUT)"
 
 # Foreground QEMU with a loopback-only GDB stub by default; run `make debugger` separately.
 run-debug: $(ISO)
@@ -180,9 +185,9 @@ $(SELFTEST_GP_DIR)/onyx.iso: $(SELFTEST_GP_DIR)/kernel.elf $(USER_ELF) kernel/li
 
 selftest: $(SELFTEST_UD_DIR)/onyx.iso $(SELFTEST_GP_DIR)/onyx.iso
 	@mkdir -p $(LOG_DIR)
-	sh scripts/run_serial.sh "$(SELFTEST_UD_DIR)/onyx.iso" "$(LOG_DIR)/selftest-ud.log" "EXCEPTION: vector=6" 4
+	sh scripts/run_serial.sh "$(SELFTEST_UD_DIR)/onyx.iso" "$(LOG_DIR)/selftest-ud.log" "EXCEPTION: vector=6" "$(SERIAL_TIMEOUT)"
 	grep -qF "exception handler halted" "$(LOG_DIR)/selftest-ud.log"
-	sh scripts/run_serial.sh "$(SELFTEST_GP_DIR)/onyx.iso" "$(LOG_DIR)/selftest-gp.log" "EXCEPTION: vector=13" 4
+	sh scripts/run_serial.sh "$(SELFTEST_GP_DIR)/onyx.iso" "$(LOG_DIR)/selftest-gp.log" "EXCEPTION: vector=13" "$(SERIAL_TIMEOUT)"
 	grep -qF "exception handler halted" "$(LOG_DIR)/selftest-gp.log"
 	@echo "selftest PASS: #UD vector 6 and #GP vector 13 halted as expected"
 

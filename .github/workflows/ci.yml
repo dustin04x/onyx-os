@@ -47,10 +47,12 @@ jobs:
       - name: Run make verify (TCG default; KVM not required)
         run: make verify
 
-      - name: Upload serial logs on failure
+      - name: Upload verification logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: serial-logs
-          path: build/logs
+          name: verification-logs
+          path: |
+            build/logs
+            build/test-logs
           if-no-files-found: ignore

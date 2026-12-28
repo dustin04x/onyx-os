@@ -34,7 +34,8 @@ static struct tss tss __attribute__((aligned(16)));
 /* Dedicated stack for the double-fault IST (IST1). */
 static uint8_t ist1_stack[16384] __attribute__((aligned(16)));
 
-extern char kernel_stack_top[];
+/* Dedicated ring-0 stack used when privilege changes enter the kernel. */
+static uint8_t tss_rsp0_stack[16384] __attribute__((aligned(16)));
 
 static void tss_descriptor_set(uint64_t *slot, uint64_t base, uint32_t limit)
 {
@@ -72,7 +73,7 @@ void gdt_init(void)
     for (uint64_t i = 0; i < (uint64_t)sizeof(tss); i++)
         raw[i] = 0;
 
-    tss.rsp0 = (uint64_t)kernel_stack_top;
+    tss.rsp0 = (uint64_t)(tss_rsp0_stack + sizeof(tss_rsp0_stack));
     tss.ist1 = (uint64_t)(ist1_stack + sizeof(ist1_stack));
     tss.iopb_offset = (uint16_t)sizeof(tss);
 

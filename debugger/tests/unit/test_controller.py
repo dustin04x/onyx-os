@@ -1309,3 +1309,93 @@ async def test_new_operations_are_noops_while_running(
     assert controller.snapshot.state is DebuggerState.RUNNING
     target.release.set()
     await settle(controller)
+
+
+@pytest.mark.asyncio
+async def test_pause_while_stopped_is_a_noop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = FakeTarget()
+    controller, _, _ = connected_controller(monkeypatch, target)
+    await controller.connect()
+    calls_before = len(target.calls)
+    await controller.pause()
+    assert "pause" not in [call for call in target.calls[calls_before:]]
+    assert controller.snapshot.state is DebuggerState.STOPPED
+
+
+@pytest.mark.asyncio
+async def test_watchpoint_aliases_via_controller(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = FakeTarget()
+    controller, _, _ = connected_controller(monkeypatch, target)
+    await controller.connect()
+
+    await controller.add_watchpoint(0x8000, "w", 8)
+    await controller.add_watchpoint(0x9000, "rwatch", 4)
+    await controller.add_watchpoint(0xa000, "awatch", 2)
+    rows = controller.snapshot.watchpoints
+    assert [(row.address, row.kind, row.length) for row in rows] == [
+        (0x8000, "write", 8),
+        (0x9000, "read", 4),
+        (0xa000, "access", 2),
+    ]
+
+    await controller.toggle_watchpoint(0x8000, "watch", 8)
+    assert [row.address for row in controller.snapshot.watchpoints] == [
+        0x9000,
+        0xa000,
+    ]
+    await controller.toggle_watchpoint(0x8000, "access", 8)
+    assert [row.address for row in controller.snapshot.watchpoints] == [
+        0x9000,
+        0xa000,
+        0x8000,
+    ]
+
+    await controller.remove_watchpoint(0x9000, "r")
+    assert [row.address for row in controller.snapshot.watchpoints] == [0xa000, 0x8000]
+
+
+@pytest.mark.asyncio
+async def test_select_address_rejects_bool_negative_and_out_of_range_addresses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = FakeTarget()
+    controller, _, _ = connected_controller(monkeypatch, target)
+    await controller.connect()
+
+    for bad in (True, -1, 1 << 64, "not-a-number"):
+        await controller.select_address(bad)  # type: ignore[arg-type]
+        assert "address selection failed" in controller.snapshot.status
+
+    assert controller.snapshot.state is DebuggerState.STOPPED
+    await controller.select_address(0x1004)
+    assert controller.snapshot.state is DebuggerState.STOPPED
+    registers = {row.name: row.value for row in controller.snapshot.registers}
+    assert registers.get("RIP") == CODE_BASE
+
+
+@pytest.mark.asyncio
+async def test_dwarf_unexpected_exception_propagates_rather_than_being_swallowed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_dwarf(monkeypatch, FakeDwarfInfo(error=RuntimeError("unexpected DWARF failure")))
+    target = FakeTarget()
+    controller, _, _ = connected_controller(monkeypatch, target)
+    with pytest.raises(RuntimeError, match="unexpected DWARF failure"):
+        await controller.connect()
+
+
+@pytest.mark.asyncio
+async def test_dwarf_handled_error_becomes_variables_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_dwarf(monkeypatch, FakeDwarfInfo(error=DwarfError("malformed debug info")))
+    target = FakeTarget()
+    controller, _, _ = connected_controller(monkeypatch, target)
+    await controller.connect()
+    assert controller.snapshot.state is DebuggerState.STOPPED
+    assert controller.snapshot.variables_error is not None
+    assert "cannot inspect DWARF variables: malformed debug info" in controller.snapshot.variables_error

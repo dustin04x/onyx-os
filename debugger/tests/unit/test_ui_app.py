@@ -607,3 +607,93 @@ async def test_narrow_layout_panels_six_and_seven() -> None:
         await app.action_next_panel()
         assert app.active_panel == 2
         assert app.query_one("#cfg").display is True
+
+
+@pytest.mark.asyncio
+async def test_narrow_layout_applies_narrow_class_and_active_side_panel() -> None:
+    controller = FakeController()
+    controller.publish(navigable_snapshot())
+    app = OnyxApp(controller)
+    async with app.run_test(size=(60, 20)) as pilot:
+        await pilot.pause()
+        assert "narrow" in app.query_one("#wide-layout").classes
+        await pilot.press("6")
+        await pilot.pause()
+        assert app.query_one("#variables").display is True
+        assert app.query_one("#disassembly").display is False
+
+
+@pytest.mark.asyncio
+async def test_stale_banner_on_cfg_error_branch() -> None:
+    controller = FakeController()
+    controller.publish(
+        replace(
+            navigable_snapshot(),
+            state=DebuggerState.STOPPED,
+            stale=True,
+            cfg=CfgView(function_name="test_fn", blocks=(), message="cannot build CFG"),
+        )
+    )
+    app = OnyxApp(controller)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        await pilot.press("2")
+        await pilot.pause()
+        cfg_text = app.query_one("#cfg").render().plain
+        assert "STALE" in cfg_text
+        assert "cannot build CFG" in cfg_text
+
+
+@pytest.mark.asyncio
+async def test_stale_banner_on_registers_error_branch() -> None:
+    controller = FakeController()
+    controller.publish(
+        replace(
+            navigable_snapshot(),
+            state=DebuggerState.STOPPED,
+            stale=True,
+            registers_error="target register layout has no register: rip",
+        )
+    )
+    app = OnyxApp(controller)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        text = app.query_one("#registers").render().plain
+        assert "STALE" in text
+        assert "no register: rip" in text
+
+
+@pytest.mark.asyncio
+async def test_stale_banner_on_memory_no_data() -> None:
+    controller = FakeController()
+    controller.publish(
+        replace(
+            navigable_snapshot(),
+            state=DebuggerState.STOPPED,
+            stale=True,
+            memory=None,
+        )
+    )
+    app = OnyxApp(controller)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        text = app.query_one("#memory").render().plain
+        assert "STALE — no memory" in text
+
+
+@pytest.mark.asyncio
+async def test_stale_banner_on_variables_no_data() -> None:
+    controller = FakeController()
+    controller.publish(
+        replace(
+            navigable_snapshot(),
+            state=DebuggerState.STOPPED,
+            stale=True,
+            variables=(),
+        )
+    )
+    app = OnyxApp(controller)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        text = app.query_one("#variables").render().plain
+        assert "STALE — no variables" in text

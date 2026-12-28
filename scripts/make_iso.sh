@@ -67,22 +67,31 @@ done
 sh scripts/verify_limine.sh "$LIMINE_DIR"
 
 rm -rf "$STAGE"
-mkdir -p "$STAGE/EFI/BOOT" "$(dirname "$ISO")"
+mkdir -p -- "$STAGE/EFI/BOOT" "$(dirname -- "$ISO")"
 
-cp "$KERNEL_ELF" "$STAGE/kernel.elf"
-cp "$USER_ELF" "$STAGE/init.elf"
-cp "$HELLO_TXT" "$STAGE/hello.txt"
-cp kernel/limine.conf "$STAGE/limine.conf"
-cp "$LIMINE_DIR/limine-bios.sys" "$STAGE/limine-bios.sys"
-cp "$LIMINE_DIR/limine-bios-cd.bin" "$STAGE/limine-bios-cd.bin"
-cp "$LIMINE_DIR/limine-uefi-cd.bin" "$STAGE/limine-uefi-cd.bin"
-cp "$LIMINE_DIR/BOOTX64.EFI" "$STAGE/EFI/BOOT/BOOTX64.EFI"
+cp -- "$KERNEL_ELF" "$STAGE/kernel.elf"
+cp -- "$USER_ELF" "$STAGE/init.elf"
+cp -- "$HELLO_TXT" "$STAGE/hello.txt"
+cp -- kernel/limine.conf "$STAGE/limine.conf"
+cp -- "$LIMINE_DIR/limine-bios.sys" "$STAGE/limine-bios.sys"
+cp -- "$LIMINE_DIR/limine-bios-cd.bin" "$STAGE/limine-bios-cd.bin"
+cp -- "$LIMINE_DIR/limine-uefi-cd.bin" "$STAGE/limine-uefi-cd.bin"
+cp -- "$LIMINE_DIR/BOOTX64.EFI" "$STAGE/EFI/BOOT/BOOTX64.EFI"
+
+# Build and patch the BIOS boot record in a same-directory temporary file,
+# then move it into place atomically so an interrupted/failed build cannot
+# leave a fresh-looking partial ISO for make to treat as up to date.
+ISO_TMP="$ISO.tmp.$$"
+rm -f -- "$ISO_TMP"
+trap 'rm -f -- "$ISO_TMP"' EXIT INT TERM HUP
 
 xorriso -as mkisofs -R -r -J \
     -b limine-bios-cd.bin -no-emul-boot -boot-load-size 4 -boot-info-table \
     -hfsplus -apm-block-size 2048 \
     --efi-boot limine-uefi-cd.bin -efi-boot-part --efi-boot-image \
     --protective-msdos-label \
-    "$STAGE" -o "$ISO"
+    "$STAGE" -o "$ISO_TMP"
 
-"$LIMINE_DIR/limine" bios-install "$ISO"
+"$LIMINE_DIR/limine" bios-install "$ISO_TMP"
+mv -- "$ISO_TMP" "$ISO"
+trap - EXIT INT TERM HUP

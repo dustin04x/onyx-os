@@ -422,3 +422,199 @@ def test_makefile_and_ci_wiring() -> None:
         "actions/checkout@",
     ):
         assert needle in workflow, f"ci.yml is missing {needle}"
+
+
+def test_find_ovmf_explicit_whitespace_and_comma_rejection(tmp_path: Path) -> None:
+    base_env = {
+        **os.environ,
+        "ONYX_OVMF_FIRMWARE": "",
+        "ONYX_OVMF_CODE": "",
+        "ONYX_OVMF_VARS": "",
+    }
+
+    space = {**base_env, "ONYX_OVMF_FIRMWARE": "/path/with space/OVMF.fd"}
+    result = subprocess.run(
+        ["sh", str(SCRIPTS / "find_ovmf.sh")],
+        env=space,
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "whitespace or commas" in result.stderr
+
+    comma = {
+        **base_env,
+        "ONYX_OVMF_CODE": "/a,b",
+        "ONYX_OVMF_VARS": "/c,d",
+    }
+    result = subprocess.run(
+        ["sh", str(SCRIPTS / "find_ovmf.sh")],
+        env=comma,
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "whitespace or commas" in result.stderr
+
+
+def test_makefile_timeouts_and_delete_on_error() -> None:
+    makefile = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
+    assert "SERIAL_TIMEOUT ?= 8" in makefile
+    assert "UEFI_SERIAL_TIMEOUT ?= 15" in makefile
+    assert ".DELETE_ON_ERROR:" in makefile
+
+
+def test_ci_uploads_both_log_directories() -> None:
+    workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "build/logs" in workflow
+    assert "build/test-logs" in workflow
+
+
+def test_qemu_stderr_surfaced_on_run_debug_failure(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "build" / "logs").mkdir(parents=True)
+    iso = repo / "build" / "onyx.iso"
+    iso.write_bytes(b"fake ISO")
+    kernel = repo / "build" / "kernel.elf"
+    kernel.write_bytes(b"fake ELF")
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_qemu = fake_bin / "qemu-system-x86_64"
+    fake_qemu.write_text(
+        "#!/bin/sh\necho 'qemu: catastrophic failure' >&2\nexit 1\n",
+        encoding="utf-8",
+    )
+    fake_qemu.chmod(0o755)
+
+    env = {
+        **os.environ,
+        "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+        "PYTHON": "/bin/true",
+    }
+    result = subprocess.run(
+        [
+            "sh",
+            str(SCRIPTS / "run_debug.sh"),
+            str(iso),
+            str(kernel),
+            "127.0.0.1",
+            "1234",
+        ],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode != 0
+    combined = result.stdout + result.stderr
+    assert "catastrophic failure" in combined or "QEMU exited" in combined
+
+
+def test_ipv6_gdb_endpoint_is_bracketed(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "build").mkdir(parents=True)
+    iso = repo / "build" / "onyx.iso"
+    iso.write_bytes(b"fake ISO")
+    args_out = tmp_path / "qemu-args.txt"
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_qemu = fake_bin / "qemu-system-x86_64"
+    fake_qemu.write_text(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$QEMU_ARGS_OUT\"\nexit 0\n",
+        encoding="utf-8",
+    )
+    fake_qemu.chmod(0o755)
+
+    env = {
+        **os.environ,
+        "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+        "ISO": str(iso),
+        "GDB_HOST": "::1",
+        "GDB_PORT": "1234",
+        "QEMU_ACCEL": "tcg,thread=single",
+        "QEMU_ARGS_OUT": str(args_out),
+    }
+    result = subprocess.run(
+        ["sh", str(SCRIPTS / "run_qemu_debug.sh")],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    args = args_out.read_text(encoding="utf-8").splitlines()
+    assert "-gdb" in args
+    gdb_index = args.index("-gdb")
+    assert args[gdb_index + 1] == "tcp:[::1]:1234"
+
+
+def test_make_iso_atomic_cleanup_on_xorriso_failure(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "build").mkdir(parents=True)
+    (repo / "kernel").mkdir()
+    (repo / "kernel" / "limine.conf").write_text("timeout=2\n", encoding="utf-8")
+    (repo / "user").mkdir()
+    (repo / "user" / "hello.txt").write_bytes(b"hi")
+    (repo / "build" / "kernel.elf").write_bytes(b"elf")
+    (repo / "build" / "user.elf").write_bytes(b"elf")
+
+    limine_dir = tmp_path / "limine"
+    limine_dir.mkdir()
+    for name in (
+        "BOOTX64.EFI",
+        "limine-bios.sys",
+        "limine-bios-cd.bin",
+        "limine-uefi-cd.bin",
+        "limine.c",
+        "limine-bios-hdd.h",
+        "Makefile",
+        "LICENSE",
+    ):
+        source = REPO_ROOT / "third_party" / "limine" / name
+        (limine_dir / name).write_bytes(source.read_bytes())
+    (limine_dir / "limine").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (limine_dir / "limine").chmod(0o755)
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_xorriso = fake_bin / "xorriso"
+    fake_xorriso.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    fake_xorriso.chmod(0o755)
+
+    env = {
+        **os.environ,
+        "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+        "BUILD_DIR": "build",
+        "ISO": str(repo / "build" / "onyx.iso"),
+        "KERNEL_ELF": str(repo / "build" / "kernel.elf"),
+        "USER_ELF": str(repo / "build" / "user.elf"),
+        "HELLO_TXT": str(repo / "user" / "hello.txt"),
+        "LIMINE_DIR": str(limine_dir),
+    }
+    result = subprocess.run(
+        ["sh", str(SCRIPTS / "make_iso.sh")],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode != 0, result.stderr
+    build = repo / "build"
+    assert not any(
+        p.name.startswith("onyx.iso.tmp.") for p in build.iterdir()
+    ), "leftover temporary ISO after failed build"
+    assert not (build / "onyx.iso").exists(), "partial ISO left after failed build"

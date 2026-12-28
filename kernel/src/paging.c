@@ -57,8 +57,7 @@ static uint64_t g_free_head_pa;
 /* HHDM offset: VA = g_hhdm_offset + PA. */
 static uint64_t g_hhdm_offset;
 
-/* Kernel VA->PA offset: PA = VA + g_kernel_va_to_pa_offset. */
-static uint64_t g_kernel_va_to_pa_offset;
+static int g_nx_enabled;
 
 /* Header stored in the first page of each kmalloc allocation. */
 #define KMALLOC_MAGIC 0x4b4d414c4c4f4331ULL /* "KMALLO C1" */
@@ -83,10 +82,42 @@ static struct page_table *pt_from_pa(uint64_t pa)
     return (struct page_table *)(uintptr_t)(g_hhdm_offset + pa);
 }
 
+static int cpu_has_nx(void)
+{
+    uint32_t eax, ebx, ecx, edx;
+    eax = 0x80000000u;
+    __asm__ volatile("cpuid"
+                     : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx));
+    if (eax < 0x80000001u)
+        return 0;
+    eax = 0x80000001u;
+    __asm__ volatile("cpuid"
+                     : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx));
+    return (edx & (1u << 20)) != 0;
+}
+
+static void enable_nx_support(void)
+{
+    if (!cpu_has_nx()) {
+        g_nx_enabled = 0;
+        return;
+    }
+    uint32_t lo, hi;
+    __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0xC0000080u));
+    lo |= (1u << 11); /* EFER.NXE */
+    __asm__ volatile("wrmsr" : : "a"(lo), "d"(hi), "c"(0xC0000080u));
+    g_nx_enabled = 1;
+}
+
+int paging_nx_enabled(void)
+{
+    return g_nx_enabled;
+}
+
 /* ---------- Bump allocator over Limine usable memory ---------- */
 
 /* Initialize the bump allocator from the Limine memmap and compute the
- * highest usable physical address for the HHDM map. */
+ * highest physical address that must be covered by the HHDM map. */
 static void bump_allocator_init(const struct bootinfo *info,
                                 uint64_t kernel_phys_base,
                                 uint64_t kernel_phys_size,
@@ -96,6 +127,10 @@ static void bump_allocator_init(const struct bootinfo *info,
         serial_write("ERROR: no memmap for page allocator\n");
         serial_halt_forever();
     }
+    if (kernel_phys_base > ~0ULL - kernel_phys_size) {
+        serial_write("ERROR: kernel physical extent overflow\n");
+        serial_halt_forever();
+    }
 
     uint64_t selected_base = 0;
     uint64_t selected_end = 0;
@@ -103,18 +138,40 @@ static void bump_allocator_init(const struct bootinfo *info,
 
     for (uint64_t i = 0; i < info->memmap_region_count; i++) {
         struct limine_memmap_entry *entry = info->memmap_entries[i];
-        if (entry == 0 || entry->type != LIMINE_MEMMAP_USABLE)
+        if (entry == 0)
+            continue;
+        if (entry->base > ~0ULL - entry->length) {
+            serial_write("ERROR: memmap entry overflow\n");
+            serial_halt_forever();
+        }
+        uint64_t region_end = entry->base + entry->length;
+
+        /* Map RAM-backed regions so allocator pages, bootloader data,
+         * modules and ACPI tables are all reachable through the HHDM.
+         * Device/MMIO holes (reserved, bad memory, framebuffer BARs) can
+         * sit far above RAM and must not force a huge direct map. */
+        switch (entry->type) {
+        case LIMINE_MEMMAP_USABLE:
+        case LIMINE_MEMMAP_ACPI_RECLAIMABLE:
+        case LIMINE_MEMMAP_ACPI_NVS:
+        case LIMINE_MEMMAP_BOOTLOADER_RECLAIMABLE:
+        case LIMINE_MEMMAP_EXECUTABLE_AND_MODULES:
+        case LIMINE_MEMMAP_RESERVED_MAPPED:
+            if (region_end > highest)
+                highest = region_end;
+            break;
+        default:
+            break;
+        }
+
+        if (entry->type != LIMINE_MEMMAP_USABLE)
             continue;
 
         uint64_t region_base = entry->base;
-        uint64_t region_end = entry->base + entry->length;
 
         /* Ignore regions entirely below 1 MB (BIOS/bootloader low memory). */
         if (region_end <= 0x100000)
             continue;
-
-        if (region_end > highest)
-            highest = region_end;
 
         if (selected_end != 0)
             continue; /* Already picked the first usable region. */
@@ -137,6 +194,29 @@ static void bump_allocator_init(const struct bootinfo *info,
 
         selected_base = region_base;
         selected_end = region_end;
+    }
+
+    /* Modules live in HHDM-addressed memory and must be covered explicitly
+     * even if a bootloader reports them outside memmap entries. */
+    if (info->modules_available && info->modules != 0) {
+        for (uint64_t i = 0; i < info->module_count; i++) {
+            const struct limine_file *mod = info->modules[i];
+            if (!mod || mod->size == 0)
+                continue;
+            uint64_t addr = (uint64_t)(uintptr_t)mod->address;
+            if (addr < info->hhdm_offset) {
+                serial_write("ERROR: Limine module outside HHDM\n");
+                serial_halt_forever();
+            }
+            uint64_t phys = addr - info->hhdm_offset;
+            if (phys > ~0ULL - mod->size) {
+                serial_write("ERROR: Limine module extent overflow\n");
+                serial_halt_forever();
+            }
+            uint64_t end = phys + mod->size;
+            if (end > highest)
+                highest = end;
+        }
     }
 
     if (selected_end == 0) {
@@ -262,7 +342,10 @@ static uint64_t *pte_walk(uint64_t va, uint64_t flags, int create)
             break;
 
         uint64_t entry = *entries[level];
-        if ((entry & PAGE_PRESENT) == 0) {
+        if (entry & PAGE_PRESENT) {
+            if (entry & PAGE_HUGE)
+                return 0; /* Refuse to walk a huge page as a table. */
+        } else {
             if (!create)
                 return 0;
             uint64_t next_pa = page_alloc();
@@ -288,7 +371,10 @@ int paging_map_page(uint64_t va, uint64_t pa, uint64_t flags)
     uint64_t *pte = pte_walk(va, flags, 1);
     if (pte == 0)
         return -1;
+    uint64_t previous = *pte;
     *pte = (pa & PTE_ADDR_MASK) | (flags & ~PTE_ADDR_MASK) | PAGE_PRESENT;
+    if (previous & PAGE_PRESENT)
+        __asm__ volatile("invlpg (%0)" : : "r"(va) : "memory");
     return 0;
 }
 
@@ -394,9 +480,6 @@ void paging_init(const struct bootinfo *info)
         serial_write("ERROR: no executable address info for paging\n");
         serial_halt_forever();
     }
-    g_kernel_va_to_pa_offset =
-        info->executable_physical_base - KERNEL_VA_BASE;
-
     uint64_t kernel_phys_base = info->executable_physical_base;
     uint64_t kernel_va_size = (uint64_t)(__kernel_end) - KERNEL_VA_BASE;
     uint64_t kernel_phys_size = kernel_va_size;
@@ -404,6 +487,7 @@ void paging_init(const struct bootinfo *info)
     uint64_t max_phys_end = 0;
     bump_allocator_init(info, kernel_phys_base, kernel_phys_size,
                         &max_phys_end);
+    enable_nx_support();
 
     /* ---------- Allocate page-table pages and kernel stack ---------- */
     uint64_t pml4_pa = page_alloc();
@@ -480,13 +564,19 @@ void paging_init(const struct bootinfo *info)
     /* ---------- Map HHDM with 2 MB huge pages ---------- */
     uint64_t hhdm_pml4_idx = (g_hhdm_offset >> 39) & 0x1ff;
     uint64_t hhdm_pdpt_idx = (g_hhdm_offset >> 30) & 0x1ff;
+    if (g_pml4->entries[hhdm_pml4_idx] != 0 ||
+        g_pdpt_hhdm->entries[hhdm_pdpt_idx] != 0) {
+        serial_write("ERROR: HHDM page-table entry collision\n");
+        serial_halt_forever();
+    }
     g_pml4->entries[hhdm_pml4_idx] =
         pdpt_hhdm_pa | PAGE_PRESENT | PAGE_WRITE;
     g_pdpt_hhdm->entries[hhdm_pdpt_idx] =
         pd_hhdm_pa | PAGE_PRESENT | PAGE_WRITE;
 
-    uint64_t hhdm_huge_pages =
-        (max_phys_end + HUGE_PAGE_SIZE - 1) / HUGE_PAGE_SIZE;
+    uint64_t hhdm_huge_pages = max_phys_end / HUGE_PAGE_SIZE;
+    if ((max_phys_end & (HUGE_PAGE_SIZE - 1)) != 0)
+        hhdm_huge_pages++;
     if (hhdm_huge_pages > PT_ENTRIES) {
         serial_write("ERROR: physical memory exceeds 1 GB HHDM map\n");
         serial_halt_forever();

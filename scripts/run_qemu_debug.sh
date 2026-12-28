@@ -31,6 +31,11 @@ esac
 [ -f "$ISO" ] || fail "missing ISO: $ISO (run 'make iso' first)"
 command -v qemu-system-x86_64 >/dev/null 2>&1 || fail "qemu-system-x86_64 not found"
 
+case "$HOST" in
+    *:*) QEMU_GDB_HOST="[$HOST]" ;;
+    *) QEMU_GDB_HOST="$HOST" ;;
+esac
+
 exec qemu-system-x86_64 -M q35 -m 128M -display none -monitor none -nic none \
     -no-reboot -boot d -cdrom "$ISO" -accel "$QEMU_ACCEL" \
-    -serial stdio -gdb "tcp:$HOST:$PORT"
+    -serial stdio -gdb "tcp:$QEMU_GDB_HOST:$PORT"

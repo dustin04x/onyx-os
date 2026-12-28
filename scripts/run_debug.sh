@@ -62,7 +62,13 @@ case "$LOG_PARENT/" in
     *) die "refusing unsafe serial log path outside build/: $SERIAL_LOG" ;;
 esac
 SERIAL_LOG="$LOG_PARENT/$(basename "$SERIAL_LOG")"
-rm -f "$SERIAL_LOG"
+QEMU_STDERR="$SERIAL_LOG.qemu-stderr.log"
+rm -f "$SERIAL_LOG" "$QEMU_STDERR"
+
+case "$HOST" in
+    *:*) QEMU_GDB_HOST="[$HOST]" ;;
+    *) QEMU_GDB_HOST="$HOST" ;;
+esac
 
 qemu_pid=
 cleanup() {
@@ -86,7 +92,7 @@ qemu-system-x86_64 \
     -no-reboot -boot d -cdrom "$ISO" \
     -accel "$QEMU_ACCEL" \
     -serial "file:$SERIAL_LOG" \
-    -gdb "tcp:$HOST:$PORT" >/dev/null 2>&1 &
+    -gdb "tcp:$QEMU_GDB_HOST:$PORT" >/dev/null 2>"$QEMU_STDERR" &
 qemu_pid=$!
 
 attempts=0
@@ -96,6 +102,10 @@ while [ "$attempts" -lt 100 ]; do
     fi
     if ! kill -0 "$qemu_pid" 2>/dev/null; then
         echo "run_debug.sh: QEMU exited before the workload started" >&2
+        if [ -s "$QEMU_STDERR" ]; then
+            echo "--- QEMU stderr ---" >&2
+            cat "$QEMU_STDERR" >&2
+        fi
         [ -f "$SERIAL_LOG" ] && cat "$SERIAL_LOG" >&2
         exit 1
     fi
@@ -104,6 +114,10 @@ while [ "$attempts" -lt 100 ]; do
 done
 if [ "$attempts" -ge 100 ]; then
     echo "run_debug.sh: timed out waiting for 'workload started' in $SERIAL_LOG" >&2
+    if [ -s "$QEMU_STDERR" ]; then
+        echo "--- QEMU stderr ---" >&2
+        cat "$QEMU_STDERR" >&2
+    fi
     exit 1
 fi
 

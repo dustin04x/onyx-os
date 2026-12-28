@@ -5,9 +5,9 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-import re
 from typing import Callable
 import xml.etree.ElementTree as ET
+from xml.parsers import expat
 
 from .rsp import RSPError, decode_hex
 
@@ -119,44 +119,96 @@ def _local_name(tag: str) -> str:
 # The GDB remote protocol treats ``xi:include`` as a literal element name, and
 # QEMU's target.xml omits the namespace declaration. ElementTree rejects
 # unbound prefixes, so bind the conventional XInclude namespace on the root
-# element before parsing when the document uses ``xi:`` without declaring it.
-_ROOT_TAG = re.compile(rb"<(?![?!])[A-Za-z_]")
+# element after a namespace-unaware Expat pass locates the real root start tag.
+_XI_NAMESPACE_ATTR = b' xmlns:xi="http://www.w3.org/2001/XInclude"'
 
 
 def _normalize_target_xml(raw: bytes) -> bytes:
     if b"xi:" not in raw or b"xmlns:xi" in raw:
         return raw
-    match = _ROOT_TAG.search(raw)
-    if match is None:
+    parser = expat.ParserCreate()
+    root_index: list[int] = []
+
+    def on_start(name: str, attrs: dict[str, str]) -> None:
+        if not root_index:
+            root_index.append(parser.CurrentByteIndex)
+
+    parser.StartElementHandler = on_start
+    try:
+        parser.Parse(raw, True)
+    except expat.ExpatError:
         return raw
-    end = raw.find(b">", match.start())
+    if not root_index:
+        return raw
+    index = root_index[0]
+    quote: int | None = None
+    end = -1
+    for position in range(index, len(raw)):
+        byte = raw[position]
+        if quote is not None:
+            if byte == quote:
+                quote = None
+            continue
+        if byte in (0x22, 0x27):  # " or '
+            quote = byte
+        elif byte == 0x3E:  # >
+            end = position
+            break
     if end == -1:
         return raw
     insert_at = end - 1 if raw[end - 1 : end] == b"/" else end
-    return (
-        raw[:insert_at]
-        + b' xmlns:xi="http://www.w3.org/2001/XInclude"'
-        + raw[insert_at:]
-    )
+    return raw[:insert_at] + _XI_NAMESPACE_ATTR + raw[insert_at:]
 
 
-_PREDEFINED_ENTITY = re.compile(rb"&(amp|lt|gt|quot|apos);")
+def _reject_dtd(raw: bytes | str, source: str = "target.xml") -> None:
+    """Reject XML entity declarations and undeclared entity references.
 
-
-def _reject_dtd(raw: bytes | str) -> None:
-    """Reject target XML entity declarations and non-predefined references.
-
-    QEMU advertises a local GDB target DTD, so a DOCTYPE itself is compatible
-    and is not expanded by ElementTree. ENTITY declarations and custom entity
-    references, however, are rejected before parsing. The five standard XML
-    predefined entities are allowed so ordinary escaped text is not rejected.
+    QEMU advertises a local GDB target DTD, so an external DOCTYPE itself is
+    compatible and is never fetched. Entity declarations, unparsed entities,
+    external entity references, and references to undeclared entities are
+    rejected before ElementTree parses the document. Standard predefined and
+    numeric character references remain valid.
     """
-    lowered = raw.lower() if isinstance(raw, bytes) else raw.lower().encode("utf-8")
-    if b"<!entity" in lowered:
-        raise RegisterError("target XML contains forbidden ENTITY declaration or reference")
-    remaining = _PREDEFINED_ENTITY.sub(b"", lowered)
-    if b"&" in remaining:
-        raise RegisterError("target XML contains forbidden ENTITY declaration or reference")
+    data = raw.encode("utf-8") if isinstance(raw, str) else bytes(raw)
+    parser = expat.ParserCreate()
+
+    def forbid(*_args: object) -> None:
+        raise RegisterError(
+            "target XML contains forbidden ENTITY declaration or reference"
+        )
+
+    parser.EntityDeclHandler = forbid
+    parser.UnparsedEntityDeclHandler = forbid
+    parser.ExternalEntityRefHandler = forbid
+    try:
+        parser.Parse(data, True)
+    except RegisterError:
+        raise
+    except expat.ExpatError as exc:
+        message = str(exc)
+        if "entity" in message.lower():
+            raise RegisterError(
+                "target XML contains forbidden ENTITY declaration or reference"
+            ) from exc
+        raise RegisterError(f"invalid target XML in {source}: {message}") from exc
+
+
+def _parse_target_xml_element(raw: bytes, source: str) -> ET.Element:
+    _reject_dtd(raw, source)
+    try:
+        return ET.fromstring(raw)
+    except ET.ParseError as exc:
+        if "unbound prefix" not in str(exc) or b"xi:" not in raw:
+            raise RegisterError(f"invalid target XML in {source}: {exc}") from exc
+        normalized = _normalize_target_xml(raw)
+        if normalized == raw:
+            raise RegisterError(f"invalid target XML in {source}: {exc}") from exc
+        try:
+            return ET.fromstring(normalized)
+        except ET.ParseError as normalized_exc:
+            raise RegisterError(
+                f"invalid target XML in {source}: {normalized_exc}"
+            ) from normalized_exc
 
 
 def parse_target_xml(
@@ -195,10 +247,9 @@ def parse_target_xml(
             raise RegisterError(f"target XML exceeds {max_bytes} byte limit")
         if depth > max_depth:
             raise RegisterError(f"target XML include depth exceeds {max_depth}")
-        _reject_dtd(raw)
         try:
-            root = ET.fromstring(_normalize_target_xml(raw))
-        except (ET.ParseError, ValueError) as exc:
+            root = _parse_target_xml_element(raw, source)
+        except ValueError as exc:
             raise RegisterError(f"invalid target XML in {source}: {exc}") from exc
 
         def walk(element: ET.Element, element_depth: int) -> None:
@@ -391,11 +442,7 @@ async def fetch_register_layout(
         if total_size > max_bytes:
             raise RegisterError(f"target XML exceeds {max_bytes} byte limit")
         fetched[path] = content
-        _reject_dtd(content)
-        try:
-            document = ET.fromstring(_normalize_target_xml(content))
-        except ET.ParseError as exc:
-            raise RegisterError(f"invalid target XML in {path}: {exc}") from exc
+        document = _parse_target_xml_element(content, path)
         for include in document.iter():
             if _local_name(include.tag) != "include":
                 continue
@@ -405,9 +452,8 @@ async def fetch_register_layout(
             await resolve(href, (*ancestry, path), depth + 1)
 
     try:
-        _reject_dtd(root)
-        root_document = ET.fromstring(_normalize_target_xml(root))
-    except (ET.ParseError, ValueError, UnicodeError) as exc:
+        root_document = _parse_target_xml_element(root, "target.xml")
+    except (ValueError, UnicodeError) as exc:
         raise RegisterError(f"invalid target XML in target.xml: {exc}") from exc
     for include in root_document.iter():
         if _local_name(include.tag) != "include":

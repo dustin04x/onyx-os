@@ -56,6 +56,19 @@ Screen {
 #symbols { height: 15%; }
 #memory { height: 15%; }
 
+#wide-layout.narrow #side-column {
+    height: 1fr;
+}
+
+#wide-layout.narrow #cfg,
+#wide-layout.narrow #registers,
+#wide-layout.narrow #variables,
+#wide-layout.narrow #watchpoints,
+#wide-layout.narrow #symbols,
+#wide-layout.narrow #memory {
+    height: 1fr;
+}
+
 .status { color: #ffffff; }
 .address { color: #7aa2f7; }
 .mnemonic { color: #bb9af7; }

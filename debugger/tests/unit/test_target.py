@@ -841,3 +841,43 @@ def test_classify_stop_recognizes_watchpoint_replies() -> None:
         assert classified.reason == reason
         assert classified.fields[field] == "2000"
         assert target.state is TargetState.STOPPED
+
+
+def test_normalize_watchpoint_kind_aliases() -> None:
+    from baremetal_onyx.target import normalize_watchpoint_kind
+
+    assert normalize_watchpoint_kind("write") == "write"
+    assert normalize_watchpoint_kind("w") == "write"
+    assert normalize_watchpoint_kind("watch") == "write"
+    assert normalize_watchpoint_kind("WRITE") == "write"
+    assert normalize_watchpoint_kind("read") == "read"
+    assert normalize_watchpoint_kind("r") == "read"
+    assert normalize_watchpoint_kind("rwatch") == "read"
+    assert normalize_watchpoint_kind("access") == "access"
+    assert normalize_watchpoint_kind("a") == "access"
+    assert normalize_watchpoint_kind("awatch") == "access"
+    for bad in ("bogus", ""):
+        with pytest.raises(ValueError, match="unknown watchpoint kind"):
+            normalize_watchpoint_kind(bad)
+    for bad in (2, True):
+        with pytest.raises(ValueError, match="must be one of"):
+            normalize_watchpoint_kind(bad)  # type: ignore[arg-type]
+
+
+def test_classify_stop_sigtrap_at_breakpoint_rip_is_breakpoint() -> None:
+    target = _stopped_target()
+    target._breakpoints[0x1234] = b"\xcc"
+    reply = StopReply(signal=5, reason="signal", thread="1", fields={"thread": "1"})
+    classified = target._classify_stop(reply)
+    assert classified.reason == "breakpoint"
+    assert target.state is TargetState.STOPPED
+
+
+def test_classify_stop_non_sigtrap_signal_at_breakpoint_rip_stays_signal() -> None:
+    target = _stopped_target()
+    target._breakpoints[0x1234] = b"\xcc"
+    reply = StopReply(signal=6, reason="signal", thread="1", fields={"thread": "1"})
+    classified = target._classify_stop(reply)
+    assert classified.reason == "signal"
+    assert classified.signal == 6
+    assert target.state is TargetState.STOPPED

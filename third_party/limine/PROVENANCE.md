@@ -24,3 +24,4 @@ SHA-256 of vendored files:
 | `limine-bios-hdd.h` | `2421c0c80f75f19a6f79bb35c271dbe0733a82558fc2229c4025ecccf25a8eb9` | Header included by `limine.c` |
 | `Makefile` | `bf65c6e9e26c9ec7a0e07054ad3cf7206e394cc12871f438c8b8b0e088a57ae2` | Upstream build recipe |
 | `LICENSE` | `f174b8ff78f6f8982a1fc992668f8486eb8cf598f6938923c22e9bb50f8338a8` | BSD-2-Clause license |
+| `kernel/include/limine.h` | `bd2fa78d45353725952d7f9bd1fec17e3e19e4721af95f961d4d6b9285a1ffeb` | Limine protocol header (outside this directory) |

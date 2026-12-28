@@ -321,3 +321,56 @@ def test_register_encoding_rejects_bad_values_and_missing_registers() -> None:
         encode_registers(layout, [(("rax", 1))])  # type: ignore[arg-type]
     with pytest.raises(RegisterError, match="length mismatch"):
         replace_register_bytes(layout, b"00", "rax", 1)
+
+
+def test_parse_target_xml_allows_numeric_character_references() -> None:
+    layout = parse_target_xml(
+        b'<target><feature><reg name="rax" bitsize="64">line&#10;two</reg></feature></target>'
+    )
+    assert layout.names == ("rax",)
+
+
+def test_parse_target_xml_allows_comment_containing_ampersand() -> None:
+    layout = parse_target_xml(
+        b'<target><!-- registers & more -->'
+        b'<feature><reg name="rax" bitsize="64"/></feature></target>'
+    )
+    assert layout.names == ("rax",)
+
+
+def test_parse_target_xml_allows_cdata_containing_ampersand_and_lt() -> None:
+    layout = parse_target_xml(
+        b'<target><feature>'
+        b'<reg name="rax" bitsize="64"><![CDATA[a & b < c]]></reg>'
+        b'</feature></target>'
+    )
+    assert layout.names == ("rax",)
+
+
+def test_parse_target_xml_allows_gt_in_quoted_attribute() -> None:
+    layout = parse_target_xml(
+        b'<target><feature><reg name="a>b" bitsize="64"/></feature></target>'
+    )
+    assert layout.names == ("a>b",)
+
+
+def test_parse_target_xml_normalizes_unbound_xi_prefix_with_quoted_gt() -> None:
+    xml = (
+        b'<target version="x>y">'
+        b'<xi:include href="core.xml"/>'
+        b'<feature name="f"><reg name="rip" bitsize="64"/></feature>'
+        b'</target>'
+    )
+    layout = parse_target_xml(
+        xml, include_loader=lambda path: CORE_XML if path == "core.xml" else None
+    )
+    assert layout.names == ("rax", "rbx", "rip")
+
+
+def test_parse_target_xml_error_names_source_for_invalid_include() -> None:
+    with pytest.raises(RegisterError, match="invalid target XML in a.xml"):
+        parse_target_xml(
+            b'<target xmlns:xi="http://www.w3.org/2001/XInclude">'
+            b'<xi:include href="a.xml"/></target>',
+            include_loader=lambda path: b"<feature>" if path == "a.xml" else None,
+        )

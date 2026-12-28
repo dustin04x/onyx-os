@@ -169,12 +169,14 @@ requirement. Shell examples in documentation must work in Fish; scripts are POSI
     `kvm`; `scripts/check_kvm.sh` validates a readable/writable `/dev/kvm` character
     device and `vmx`/`svm` and there is no silent fallback. `scripts/find_ovmf.sh`
     locates OVMF (with `ONYX_OVMF_FIRMWARE` or `ONYX_OVMF_CODE`/`ONYX_OVMF_VARS`
-    overrides) for `run-serial-uefi`. `scripts/make_usb.sh` validates the ISO's hybrid
-    MBR/GPT metadata, copies it atomically to `build/onyx-usb.img` and prints (but never
-    executes) a `dd` command. Physical-hardware boot remains untested.
+    overrides) for `run-serial-uefi`. `scripts/make_usb.sh` validates the ISO's size,
+    MBR boot signature and nonempty partition table, copies it atomically to
+    `build/onyx-usb.img` and prints (but never executes) a `dd` command.
+    Physical-hardware boot remains untested.
 16. **Phase 7 — CI and hardened verification.** `.github/workflows/ci.yml` runs
-    `make verify` on Ubuntu with Python 3.12 under TCG and uploads `build/logs` on
-    failure. `scripts/verify.sh` checks POSIX shell syntax, required targets, boot
+    `make verify` on Ubuntu with Python 3.12 under TCG and uploads `build/logs` and
+    `build/test-logs` on failure. `scripts/verify.sh` checks POSIX shell syntax,
+    required targets, boot
     markers, the USB image against the ISO, optional KVM/UEFI smokes when available,
     selftests, unit/integration tests, tracked-file hygiene and lingering QEMU;
     skipped optional host capabilities are reported, while available checks must pass.
@@ -210,15 +212,15 @@ kernel/
   limine.conf             # timeout 0, KASLR disabled, /init.elf and /hello.txt modules
   include/limine.h        # copied from Limine v12.12.0
   include/onyx.h, cpu.h, serial.h, bootinfo.h, gdt.h, idt.h, workload.h
-  include/paging.h, irq.h, syscall.h, user.h, vfs.h
+  include/paging.h, irq.h, mem.h, user.h, vfs.h
   src/entry.S             # _start/kernel_entry: bss zero, own stack, call kmain
   src/cpu.S               # GDT/TSS load, exception/IRQ/syscall stubs, common stub
   src/paging.c, paging_switch.S     # 4-level page tables, allocator, CR3/stack switch
-  src/irq.c/.h            # PIC remap, PIT 100 Hz timer, LAPIC disable, IRQ dispatch
+  src/irq.c               # PIC remap, PIT 100 Hz timer, LAPIC disable, IRQ dispatch
   src/gdt.c, idt.c        # descriptors, TSS, 256-entry vector table
-  src/syscall.c/.h        # int 0x80 dispatch, user validation, syscall ABI
-  src/user.c/.h, user_switch.S      # ring-3 ELF loader, user stack, entry/exit
-  src/vfs.c/.h            # read-only Limine-module initrd VFS
+  src/syscall.c           # int 0x80 dispatch, user validation, syscall ABI
+  src/user.c, user_switch.S         # ring-3 ELF loader, user stack, entry/exit
+  src/vfs.c               # read-only Limine-module initrd VFS
   src/serial.c            # COM1 115200 8N1 polled I/O and hex/decimal helpers
   src/bootinfo.c          # Limine request validation, memmap/HHDM/module summary
   src/mem.c               # freestanding memcpy/memset/memmove/memcmp
@@ -233,7 +235,9 @@ user/
   hello.txt               # module-backed file read by init
 debugger/
   baremetal_onyx/
+    __init__.py           # package marker
     __main__.py           # CLI args and app startup
+    view.py               # shared debugger state/snapshot types
     rsp.py                # pure RSP codec: checksum, escaping, packet/stop parsing
     remote.py             # async socket transport and raw RSP session
     registers.py          # target XML fetch/parse, g-packet decode, P/G write encoding
@@ -244,6 +248,7 @@ debugger/
     cfg.py                # basic blocks, edges, T/F/goto/unknown labels
     controller.py         # async state machine, snapshots, writes/watchpoints/DWARF actions
     ui/
+      __init__.py         # UI package marker
       app.py              # Textual App, bindings, resize/narrow handling, input modals
       panels.py           # disassembly, CFG, registers, variables, watchpoints, symbols, memory
       format.py           # pure Rich-text formatting (testable without a terminal)
@@ -251,7 +256,6 @@ debugger/
   tests/
     unit/                 # pytest, no QEMU; conftest.py real DWARF fixture helpers
     integration/          # pytest with real QEMU; qemu_harness.py
-    fixtures/             # static XML/ELF/source fixtures where useful
 ```
 
 ---
@@ -264,7 +268,7 @@ debugger/
   GDB 18.1, git 2.56.1, Python 3.14.10. NASM and mkisofs are absent and not needed.
 - Limine v12.12.0 release extracted to `third_party/limine/`; host tool builds;
   `kernel/include/limine.h` copied from the matching protocol headers.
-- `.venv` created with Textual 8.2.8, Capstone 5.0.9, pyelftools 0.33, pytest 9.2.0.
+- `.venv` created with Textual 8.2.8, Capstone 5.0.9, pyelftools 0.33, pytest 9.2.0, pytest-asyncio 1.5.0.
 - Live QEMU GDB-stub probe verified direct RSP: target XML, `g`, memory read, software
   breakpoints, single-step, Ctrl-C pause and detach are available.
 - This revised plan written.
@@ -382,8 +386,9 @@ debugger/
     and document the observed behavior. Cleanup must also be safe after a dropped
     connection; QEMU's behavior on abrupt disconnect is verified by test.
 - `controller.py` state machine: DISCONNECTED → CONNECTING → STOPPED ↔ RUNNING, with
-  ERROR handling; serializes target operations; only pause/interrupt is allowed while
-  RUNNING. No widget code calls the target directly.
+  ERROR handling; serializes target operations; target-mutating controller operations
+  are ignored unless STOPPED, while pause (and reconnect) are accepted during RUNNING
+  and panel switching/quit remain available. No widget code calls the target directly.
 
 **Acceptance (real QEMU integration tests, no mocks)**
 
@@ -467,8 +472,8 @@ see §4A and item 14.*
 - State presentation:
   - CONNECTING/DISCONNECTED: no target snapshot; panel placeholders say no data;
     old values are cleared, not left looking live.
-  - RUNNING: register/memory/disasm content marked stale/dimmed; only pause (and quit)
-    target actions are active.
+  - RUNNING: register/memory/disasm content marked stale/dimmed; target-changing
+    actions are disabled, while pause/reconnect, panel switching and quit remain active.
   - STOPPED: real snapshot with stop reason and RIP highlight.
   - Errors: status text explains the failure; no fabricated fallback content.
 - Keys (global function keys take priority; letter aliases work when focus is not in a
@@ -662,7 +667,7 @@ target. The boot/selftest checks use real QEMU and the real serial log.
 | Exception stub frame/stack misalignment | Dedicated common stub, IST1 for `#DF`, fatal-only handler, isolated `#UD` and `#GP` self-test images; QEMU `-no-reboot`. |
 | QEMU RSP quirks (register numbering, stop semantics, detach) | Use `g` + XML layout; verify with real QEMU tests; no reliance on per-register packets; test `D` and abrupt-disconnect behavior before documenting it. |
 | Breakpoint `0xCC` shown as code or left behind | Original-byte cache; deterministic skip/reinsert; cleanup on detach; reconnect tests; disassembly overlay unit tests. |
-| Debugger UI blocks or races with target I/O | Single asyncio event loop, serialized controller operations, running state permits only pause/quit target action, no target calls from widgets. |
+| Debugger UI blocks or races with target I/O | Single asyncio event loop, serialized controller operations, running state disables target-mutating actions while pause/reconnect and panel switching remain available, no target calls from widgets. |
 | CFG overclaims / misdecodes data | Single-function linear sweep only; explicit incomplete/unavailable/unknown/external/invalid labels; documented limitation; no jump tables. |
 | Live tests flaky or QEMU processes leak | Free-port selection, deadlines, serial markers, process-group termination, fresh target per test/module, TCG single-thread default. |
 | Supply chain / tracked artifacts | Pinned versions, provenance checksums, generated tools/build/venv ignored, final status check. |

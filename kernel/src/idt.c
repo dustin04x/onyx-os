@@ -96,7 +96,10 @@ void trap_dispatch(struct trap_frame *f)
     print_hex_field("RIP=", f->rip);
     print_hex_field(" CS=", f->cs);
     print_hex_field(" RFLAGS=", f->rflags);
-    print_hex_field(" RSP=", f->rsp);
+    if ((f->cs & 3) == 3 || f->vector == 8)
+        print_hex_field(" RSP=", f->rsp);
+    else
+        serial_write(" RSP=<not pushed at CPL0>");
     serial_write("\n");
 
     if (f->vector == 14) {
