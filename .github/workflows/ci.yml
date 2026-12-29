@@ -44,6 +44,11 @@ jobs:
           .venv/bin/python -m pip install --upgrade pip
           .venv/bin/python -m pip install -r requirements-dev.txt
 
+      - name: Show toolchain versions
+        run: |
+          gcc --version
+          qemu-system-x86_64 --version
+
       - name: Run make verify (TCG default; KVM not required)
         run: make verify
 
@@ -55,4 +60,6 @@ jobs:
           path: |
             build/logs
             build/test-logs
+            build/kernel.elf
+            build/kernel.map
           if-no-files-found: ignore

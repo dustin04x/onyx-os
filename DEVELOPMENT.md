@@ -185,8 +185,8 @@ requirement. Shell examples in documentation must work in Fish; scripts are POSI
     repository-local identity.
 
 **Git identity:** repository-local Git identity is configured as
-`BAREMETAL: ONYX Agent <onyx@localhost>`. This keeps project commits clearly
-identified without changing the user's global Git configuration.
+`dustin04x <dustin04x@users.noreply.github.com>`. This keeps project commits
+clearly identified without changing the user's global Git configuration.
 
 ---
 
