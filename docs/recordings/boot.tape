@@ -12,8 +12,8 @@ Set Padding 16
 Set WindowBar "Colorful"
 Set BorderRadius 10
 Set Framerate 24
-Set PlaybackSpeed 2.5
-Set TypingSpeed 20ms
+Set PlaybackSpeed 0.5
+Set TypingSpeed 60ms
 
 Hide
 Type "function fish_prompt; set_color --bold cyan; echo -n 'onyx'; set_color normal; echo -n ' '; set_color brblue; echo -n (prompt_pwd); set_color normal; echo; echo -n '> '; end"
@@ -23,9 +23,9 @@ Show
 
 Type "make clean && make iso"
 Enter
-Sleep 3s
+Sleep 4s
 Type "make run-serial"
 Enter
-Sleep 9s
+Sleep 8s
 Screenshot docs/screenshots/onyx-boot.png
-Sleep 1s
+Sleep 2s
