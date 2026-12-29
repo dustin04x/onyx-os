@@ -79,7 +79,7 @@ Makefile targets currently defined: `all`, `iso`, `usb`, `run-serial`, `run-seri
 
 ## Git & commit hygiene
 
-- Repo-local identity (no global git user on this machine): `BAREMETAL: ONYX Agent <onyx@localhost>`. Commit messages: `<type>: <description>` (feat/fix/refactor/docs/test/chore/perf/ci).
+- Repo-local identity (no global git user on this machine): `dustin04x <dustin04x@users.noreply.github.com>`. Commit messages: `<type>: <description>` (feat/fix/refactor/docs/test/chore/perf/ci).
 - `build/`, `.venv/`, `__pycache__/`, `*.log`, `*.py[cod]`, `.pytest_cache`, `htmlcov`, `.coverage`, `third_party/limine/limine(.exe)` are gitignored and must never be tracked.
 - `scripts/verify.sh` fails if any generated/cache artifact is tracked by git.
 
