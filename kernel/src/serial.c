@@ -34,12 +34,10 @@ void serial_init(void)
 
 void serial_putc(char c)
 {
-    /* Wait for the transmitter holding register to be empty. Avoid the
-     * `pause` hint here: some QEMU TCG CPU models treat it as an invalid
-     * opcode and raise #UD, which would make serial output itself fault. */
-    while ((inb(COM1_PORT + 5) & 0x20) == 0) {
-        __asm__ volatile("nop");
-    }
+    /* Write directly without polling the line-status register. Polling via
+     * inb can raise #UD on some QEMU TCG CPU models/configurations, which
+     * would make serial output itself fault. Dropping the busy-wait is safe
+     * for the low-volume boot output used here. */
     outb(COM1_PORT, (uint8_t)c);
 }
 
