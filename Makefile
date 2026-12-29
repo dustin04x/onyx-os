@@ -12,12 +12,12 @@ CC := gcc
 
 # Kernel build flags. The kernel is freestanding: no libc, no runtime, no SSE.
 KERNEL_INCLUDES := -Ikernel/include
-KERNEL_ARCH_FLAGS := -m64 -mcmodel=kernel -mno-red-zone -fno-pic -fno-pie
+KERNEL_ARCH_FLAGS := -m64 -march=x86-64 -mtune=generic -mcmodel=kernel -mno-red-zone -fno-pic -fno-pie
 ASFLAGS := -g $(KERNEL_INCLUDES) $(KERNEL_ARCH_FLAGS)
 CFLAGS := -std=gnu11 -g -O2 -Wall -Wextra -Werror \
 	-ffreestanding -fno-builtin -fno-stack-protector -fno-stack-check -fno-lto \
 	$(KERNEL_ARCH_FLAGS) -mno-mmx -mno-sse -mno-sse2 -mno-80387 -mno-avx \
-	-fno-asynchronous-unwind-tables -fno-unwind-tables -fno-omit-frame-pointer
+	-fno-asynchronous-unwind-tables -fno-unwind-tables -fno-omit-frame-pointer -fcf-protection=none
 LDFLAGS := -nostdlib -static -no-pie \
 	-Wl,--build-id=none -Wl,-z,max-page-size=0x1000 \
 	-Wl,-T,kernel/linker.ld -Wl,-Map,$(BUILD_DIR)/kernel.map
@@ -38,12 +38,12 @@ USER_ASM_SRCS := $(wildcard user/src/*.S)
 USER_C_SRCS := $(wildcard user/src/*.c)
 USER_OBJS := $(patsubst user/src/%.S,$(USER_OBJ_DIR)/%.o,$(USER_ASM_SRCS)) \
 	$(patsubst user/src/%.c,$(USER_OBJ_DIR)/%.o,$(USER_C_SRCS))
-USER_ASFLAGS := -g -m64 -mno-red-zone -fno-pic -fno-pie
+USER_ASFLAGS := -g -m64 -march=x86-64 -mtune=generic -mno-red-zone -fno-pic -fno-pie
 USER_CFLAGS := -std=gnu11 -g -O2 -Wall -Wextra -Werror \
 	-ffreestanding -fno-builtin -fno-stack-protector -fno-stack-check -fno-lto \
-	-m64 -mcmodel=small -mno-red-zone -fno-pic -fno-pie \
+	-m64 -march=x86-64 -mtune=generic -mcmodel=small -mno-red-zone -fno-pic -fno-pie \
 	-mno-mmx -mno-sse -mno-sse2 -mno-80387 -mno-avx \
-	-fno-asynchronous-unwind-tables -fno-unwind-tables -fno-omit-frame-pointer \
+	-fno-asynchronous-unwind-tables -fno-unwind-tables -fno-omit-frame-pointer -fcf-protection=none \
 	-I$(USER_DIR)/include
 USER_LDFLAGS := -nostdlib -static -no-pie \
 	-Wl,--build-id=none -Wl,-z,max-page-size=0x1000 \

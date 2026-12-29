@@ -69,8 +69,7 @@ case "$LOG_PARENT/" in
 esac
 LOG="$LOG_PARENT/$(basename "$LOG")"
 QEMU_STDERR="$LOG.qemu-stderr.log"
-QEMU_INT_LOG="$LOG.qemu-int.log"
-rm -f "$LOG" "$QEMU_STDERR" "$QEMU_INT_LOG"
+rm -f "$LOG" "$QEMU_STDERR"
 
 FW_MODE=
 FW_PATH=
@@ -113,24 +112,21 @@ if [ "$BOOT_MODE" = uefi ]; then
         timeout -k 1 "$TIMEOUT" qemu-system-x86_64 \
             -M q35 -m 128M -display none -monitor none -nic none \
             -no-reboot -boot d -cdrom "$ISO" -bios "$FW_PATH" \
-            -accel "$QEMU_ACCEL" -serial "file:$LOG" \
-            -d int -D "$QEMU_INT_LOG" >/dev/null 2>"$QEMU_STDERR"
+            -accel "$QEMU_ACCEL" -serial "file:$LOG" >/dev/null 2>"$QEMU_STDERR"
     else
         timeout -k 1 "$TIMEOUT" qemu-system-x86_64 \
             -M q35 -m 128M -display none -monitor none -nic none \
             -no-reboot -boot d -cdrom "$ISO" \
             -drive "if=pflash,format=raw,readonly=on,file=$FW_CODE" \
             -drive "if=pflash,format=raw,file=$FW_VARS_COPY" \
-            -accel "$QEMU_ACCEL" -serial "file:$LOG" \
-            -d int -D "$QEMU_INT_LOG" >/dev/null 2>"$QEMU_STDERR"
+            -accel "$QEMU_ACCEL" -serial "file:$LOG" >/dev/null 2>"$QEMU_STDERR"
     fi
     rc=$?
 else
     timeout -k 1 "$TIMEOUT" qemu-system-x86_64 \
         -M q35 -m 128M -display none -monitor none -nic none \
         -no-reboot -boot d -cdrom "$ISO" \
-        -accel "$QEMU_ACCEL" -serial "file:$LOG" \
-        -d int -D "$QEMU_INT_LOG" >/dev/null 2>"$QEMU_STDERR"
+        -accel "$QEMU_ACCEL" -serial "file:$LOG" >/dev/null 2>"$QEMU_STDERR"
     rc=$?
 fi
 set -e
