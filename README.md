@@ -23,46 +23,65 @@ variable inspection, plus optional KVM/UEFI boot, a raw USB image target and a
 CI workflow. `sh scripts/verify.sh` (or `make verify`) runs the full
 clean-build, serial, selftest, unit, real-QEMU integration and hygiene suite,
 including optional KVM and UEFI checks when the host supports them. The final
-local run passed with 238 unit tests, 11 live-QEMU integration tests, and both
+local run passed with 263 unit tests, 11 live-QEMU integration tests, and both
 optional KVM and UEFI smoke checks.
 
 ## Architecture
 
+Two halves: a freestanding higher-half x86-64 kernel that boots under QEMU via
+Limine, and a Python host debugger that speaks RSP directly to QEMU's built-in
+GDB stub. They are wired together only through TCP `127.0.0.1:1234`.
+
+### Build pipeline
+
 ```text
-kernel/src/*.S, *.c + kernel/linker.ld      user/src/*.S, *.c + user/user.ld
-        │  gcc / GNU as / ld (freestanding)          │
-        ▼                                            ▼
-build/kernel.elf                           build/user.elf (ring-3 init)
-        │                                            │
-kernel/limine.conf            scripts/make_iso.sh     │  Limine modules:
-third_party/limine/*          xorriso hybrid ISO +    │  /init.elf, /hello.txt
-                              limine bios-install     ▼
-                    build/onyx.iso ───────────────────┘
-                              │
-                              │  qemu-system-x86_64 (TCG default, -no-reboot,
-                              │  serial → build/logs/serial.log; optional KVM/UEFI;
-                              │  build/onyx-usb.img for raw hybrid BIOS/UEFI media)
-                              ▼
-              ┌─────────────────────────────────────────────────────┐
-              │ QEMU guest: BAREMETAL: ONYX                          │
-              │ higher-half x86-64, 4-level paging + page allocator  │
-              │ GDT/TSS/IDT, PIC/PIT timer, ring-3 init + VFS + libc │
-              │ Limine modules as read-only initrd, polled COM1      │
-              │ QEMU built-in GDB stub                               │
-              └─────────────────────────────────────────────────────┘
-                              ▲
-                              │  TCP 127.0.0.1:1234, direct RSP
-                              │  (no GDB subprocess; target.xml + g/G packets,
-                              │   m/M memory, P registers, Z0/z0 breakpoints,
-                              │   Z2/Z3/Z4 watchpoints, s/c, 0x03 pause)
-                              │
-              ┌─────────────────────────────────────┐
-              │ Python debugger (host, .venv)       │
-              │ rsp/remote/registers/target         │
-              │ ELF symbols + DWARF (pyelftools)    │
-              │ Capstone disassembly + CFG          │
-              │ Textual TUI (seven panels)          │
-              └─────────────────────────────────────┘
+kernel/src/*.S, *.c  +  kernel/linker.ld          user/src/*.S, *.c  +  user/user.ld
+        |  gcc / GNU as / ld (freestanding)                |
+        v                                                  v
+   build/kernel.elf (higher half, 0xffffffff80000000)   build/user.elf (ring-3, 0x400000)
+        |                                                  |
+        +------------------+   +----------------------------+
+                           v   v
+            kernel/limine.conf  +  third_party/limine/*  +  user/hello.txt
+                       |
+                       |  scripts/make_iso.sh  (xorriso -as mkisofs, hybrid ISO)
+                       |  limine bios-install (Limine host tool, built on demand)
+                       v
+                  build/onyx.iso   (BIOS + UEFI; Limine modules: /init.elf, /hello.txt)
+                       |
+                       |  make usb  ->  build/onyx-usb.img (raw, byte-identical, validated)
+                       v
+            qemu-system-x86_64  (TCG single-threaded by default; KVM/UEFI optional)
+                       |  -cdrom build/onyx.iso  -serial file:build/logs/serial.log
+                       |  -gdb tcp:127.0.0.1:1234  (no -S; boots immediately)
+                       v
+            QEMU guest: BAREMETAL: ONYX
+              higher-half x86-64, 4-level paging + physical page allocator
+              GDT/TSS/IDT, 8259 PIC (vectors 32-47), 100 Hz PIT timer
+              ring-3 init ELF from Limine modules, int 0x80 syscalls, read-only VFS
+              polled COM1 serial, QEMU built-in GDB stub
+```
+
+### Host debugger
+
+```text
+Python debugger (host, .venv, PYTHONPATH=debugger)
+  baremetal_onyx package:
+    rsp/        RSP codec, transport, remote session
+    registers   target.xml + xi:include parsing, g/G decode/encode
+    target      memory/breakpoints/watchpoints, stop classification
+    symbols     ELF .symtab
+    dwarf       bounded DWARF variable evaluation
+    disasm      Capstone disassembly
+    cfg         single-function intraprocedural CFG
+    controller  async state machine, writes, watchpoints
+    ui/         Textual TUI (seven panels) + theme
+        |
+        |  TCP 127.0.0.1:1234, direct RSP (no GDB subprocess)
+        |  target.xml + g/G, m/M memory, P registers,
+        |  Z0/z0 breakpoints, Z2/Z3/Z4 watchpoints, s/c, 0x03 pause
+        v
+   (attaches to the QEMU guest above)
 ```
 
 ## Debugger screenshot
@@ -500,8 +519,9 @@ Debugger boundaries:
   and the live status/verification log. Do not duplicate its status table here.
 - Vendored Limine v12.12.0 files, checksums and upstream license are documented
   in `third_party/limine/PROVENANCE.md` and `third_party/limine/LICENSE`.
-- No project-level license file is included in this repository; nothing here
-  grants a license beyond the upstream Limine files' own BSD-2-Clause license.
+- The kernel, userspace and host debugger are released under the MIT license
+  (see `LICENSE`). Vendored Limine v12.12.0 files retain their own BSD-2-Clause
+  license (see `third_party/limine/LICENSE` and `PROVENANCE.md`).
 - Kernel sources are freestanding C + GNU assembly (`gcc`, `as`, `ld`); the
   host debugger is Python in `.venv`; both build dependencies and Python
   dependencies are kept separate.

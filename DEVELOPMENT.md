@@ -580,7 +580,7 @@ recorded in §4A and §5.*
   `ring3: init complete, status=42`; debugger integration still works.
 - **Phase 5 — debugger writes, watchpoints and DWARF (complete):** target/controller/UI support memory and register writes,
   hardware watchpoints and DWARF variable evaluation, with real-QEMU integration
-  tests that restore modified state. Acceptance: 238 unit tests and 11 real-QEMU
+  tests that restore modified state. Acceptance: 263 unit tests and 11 real-QEMU
   integration tests pass; no fabricated values; detach removes breakpoints and
   watchpoints.
 - **Phase 6 — KVM, UEFI and raw USB image (complete):** validated optional KVM
@@ -594,7 +594,7 @@ recorded in §4A and §5.*
   Acceptance: local `make verify` passes; CI workflow runs the same target under TCG.
 - **Phase 8 — docs and final verification (complete):** README, DEVELOPMENT and
   the live screenshot were refreshed, the combined `make verify` passed (TCG
-  serial boot, USB image, KVM and UEFI smokes, `#UD`/`#GP` selftests, 238 unit
+  serial boot, USB image, KVM and UEFI smokes, `#UD`/`#GP` selftests, 263 unit
   tests, 11 real-QEMU integration tests, tracked-file hygiene and no lingering
   QEMU), and the work was committed.
 
@@ -697,7 +697,7 @@ target. The boot/selftest checks use real QEMU and the real serial log.
 | Phase 0 Paging/allocator | Complete | Commit `b03d3e8`; serial boot reports `Paging enabled`; 4-level page tables, 4 KiB kernel pages, 2 MiB HHDM huge pages, 4-page kernel stack and bump/free-list allocator; boot, selftests, unit and real-QEMU debugger tests pass. |
 | Phase 1 PIC/PIT/syscall gate | Complete | Commit `e91c58c`; serial log reports `timer IRQ ok` at 100 Hz after PIC remap to vectors 32–47; local APIC disabled in `pic_init()` via MSR 0x1B; IDT includes DPL3 int 0x80 gate and IST1 `#DF`; all checks pass. |
 | Phases 2–4 ring 3/VFS/syscalls/libc | Complete | Commit `d8fef43`; boot log lists `/init.elf` and `/hello.txt`, runs ring-3 init, prints `/hello.txt` and exits status 42; user ELF at 0x400000, stack 0x7fc000..0x800000, syscalls write/exit/ticks/yield/getpid/open/read/close; all checks pass. |
-| Phase 5 debugger writes/watchpoints/DWARF | Complete | Target/controller/UI support M memory writes, P/G register writes with g readback, Z2/Z3/Z4 watchpoints, and pure bounded DWARF evaluation; 238 unit tests and 11 real-QEMU integration tests pass with modified target state restored. |
+| Phase 5 debugger writes/watchpoints/DWARF | Complete | Target/controller/UI support M memory writes, P/G register writes with g readback, Z2/Z3/Z4 watchpoints, and pure bounded DWARF evaluation; 263 unit tests and 11 real-QEMU integration tests pass with modified target state restored. |
 | Phase 6 KVM/UEFI/USB | Complete | Optional validated KVM, OVMF UEFI boot, raw hybrid USB image and new scripts/targets implemented; `make run-serial-kvm` and `make run-serial-uefi` passed on this host, `make usb` produces validated `build/onyx-usb.img`; physical-hardware boot not tested. |
 | Phase 7 CI/verification hardening | Complete | `.github/workflows/ci.yml` runs `make verify` on Ubuntu/Python 3.12 under TCG; `scripts/verify.sh` checks syntax/targets/boot markers/USB/optional KVM+UEFI/selftests/tests/hygiene/lingering QEMU; build-script unit tests expanded. |
-| Phase 8 docs/final verification | Complete | README/DEVELOPMENT updated for implemented Phases 0–8 and live 7-panel QEMU screenshot refreshed. Combined `make verify` PASS: TCG serial boot markers, validated USB image, KVM smoke, UEFI smoke, `#UD`/`#GP` selftests, 238 unit tests, 11 real-QEMU integration tests, tracked-file hygiene, no lingering QEMU. Work committed with repo-local identity. |
+| Phase 8 docs/final verification | Complete | README/DEVELOPMENT updated for implemented Phases 0–8 and live 7-panel QEMU screenshot refreshed. Combined `make verify` PASS: TCG serial boot markers, validated USB image, KVM smoke, UEFI smoke, `#UD`/`#GP` selftests, 263 unit tests, 11 real-QEMU integration tests, tracked-file hygiene, no lingering QEMU. Work committed with repo-local identity. |
