@@ -3,6 +3,7 @@
 #include <stdint.h>
 
 #include "cpu.h"
+#include "coredump.h"
 #include "idt.h"
 #include "irq.h"
 #include "process.h"
@@ -147,6 +148,7 @@ void trap_dispatch(struct trap_frame *f)
             serial_write_hex(read_cr2());
         }
         serial_write("\n");
+        coredump_write_user(cur, f);
         (void)process_exit_current(128 + SIGSEGV);
         g_user_exit_status = 128 + SIGSEGV;
         user_exit_asm();

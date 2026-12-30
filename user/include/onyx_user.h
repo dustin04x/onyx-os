@@ -35,6 +35,9 @@
 #define SYS_FCNTL   29
 #define SYS_CHDIR   30
 #define SYS_GETCWD  31
+#define SYS_GETENTROPY 32
+#define SYS_CAP_DROP   33
+#define SYS_SECCOMP    34
 
 #define SIGKILL 9
 #define SIGSEGV 11
@@ -100,8 +103,17 @@ long dup(int oldfd);
 long dup2(int oldfd, int newfd);
 long pipe(int fds[2]);
 long fcntl(int fd, int cmd, long arg);
+#define CAP_FS_WRITE   (1U << 0)
+#define CAP_PROC_SPAWN (1U << 1)
+#define CAP_KILL       (1U << 2)
+#define CAP_SYS_ADMIN  (1U << 3)
+#define CAP_NET_RAW    (1U << 4)
+
 long chdir(const char *path);
 long getcwd(char *buf, size_t size);
+uint64_t getentropy64(void);
+long cap_drop(uint32_t mask);
+long seccomp_allow(uint64_t allow_mask);
 
 char *getenv(const char *name);
 void *memset(void *dst, int c, size_t n);

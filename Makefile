@@ -47,7 +47,7 @@ SHELL_OBJS := $(patsubst user/src/%.S,$(SHELL_OBJ_DIR)/%.o,$(SHELL_ASM_SRCS)) \
 	$(patsubst user/src/%.c,$(SHELL_OBJ_DIR)/%.o,$(SHELL_C_SRCS))
 USER_ASFLAGS := -g -m64 -march=x86-64 -mtune=generic -mno-red-zone -fno-pic -fno-pie
 USER_CFLAGS := -std=gnu11 -g -O2 -Wall -Wextra -Werror \
-	-ffreestanding -fno-builtin -fno-stack-protector -fno-stack-check -fno-lto \
+	-ffreestanding -fno-builtin -fstack-protector-strong -mstack-protector-guard=global -fno-stack-check -fno-lto \
 	-m64 -march=x86-64 -mtune=generic -mcmodel=small -mno-red-zone -fno-pic -fno-pie \
 	-mno-mmx -mno-sse -mno-sse2 -mno-80387 -mno-avx \
 	-fno-asynchronous-unwind-tables -fno-unwind-tables -fno-omit-frame-pointer -fcf-protection=none \

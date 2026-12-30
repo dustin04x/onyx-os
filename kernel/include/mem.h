@@ -10,5 +10,6 @@ void *memset(void *dest, int value, size_t n);
 void *memcpy(void *dest, const void *src, size_t n);
 void *memmove(void *dest, const void *src, size_t n);
 int memcmp(const void *lhs, const void *rhs, size_t n);
+int consttime_memcmp(const void *lhs, const void *rhs, size_t n);
 
 #endif /* ONYX_MEM_H */

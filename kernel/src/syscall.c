@@ -2,6 +2,7 @@
  * rax = syscall number, rdi/rsi/rdx = arguments, return value in rax. */
 #include <stdint.h>
 
+#include "cpu.h"
 #include "fd.h"
 #include "idt.h"
 #include "irq.h"
@@ -44,7 +45,11 @@
 #define SYS_FCNTL   29
 #define SYS_CHDIR   30
 #define SYS_GETCWD  31
+#define SYS_GETENTROPY 32
+#define SYS_CAP_DROP   33
+#define SYS_SECCOMP    34
 
+#define EPERM  1
 #define ENOSYS 38
 #define EBADF  9
 #define ECHILD 10
@@ -161,6 +166,14 @@ static int64_t sys_write(uint64_t fd, uint64_t buf, uint64_t len)
     return (int64_t)len;
 }
 
+static int current_has_cap(uint32_t cap)
+{
+    struct process *p = process_current();
+    if (!p)
+        return 1;
+    return (p->caps & cap) == cap;
+}
+
 static int64_t sys_open(uint64_t path_va, uint64_t flags)
 {
     char path[VFS_PATH_MAX];
@@ -174,6 +187,9 @@ static int64_t sys_open(uint64_t path_va, uint64_t flags)
         return -EINVAL;
     if (flags & ~(O_ACCMODE | O_CREAT | O_TRUNC | O_APPEND))
         return -EINVAL;
+    if (((flags & O_ACCMODE) != O_RDONLY || (flags & (O_CREAT | O_TRUNC))) &&
+        !current_has_cap(CAP_FS_WRITE))
+        return -EPERM;
 
     const struct vfs_file *file = vfs_find(path);
     if (!file) {
@@ -294,6 +310,8 @@ static int64_t sys_stat(uint64_t path_va, uint64_t stat_va)
 
 static int64_t sys_mkdir(uint64_t path_va)
 {
+    if (!current_has_cap(CAP_FS_WRITE))
+        return -EPERM;
     char path[VFS_PATH_MAX];
     if (copy_and_resolve_path(path_va, path, sizeof(path)) != 0)
         return -EINVAL;
@@ -302,6 +320,8 @@ static int64_t sys_mkdir(uint64_t path_va)
 
 static int64_t sys_unlink(uint64_t path_va)
 {
+    if (!current_has_cap(CAP_FS_WRITE))
+        return -EPERM;
     char path[VFS_PATH_MAX];
     if (copy_and_resolve_path(path_va, path, sizeof(path)) != 0)
         return -EINVAL;
@@ -310,6 +330,8 @@ static int64_t sys_unlink(uint64_t path_va)
 
 static int64_t sys_rmdir(uint64_t path_va)
 {
+    if (!current_has_cap(CAP_FS_WRITE))
+        return -EPERM;
     char path[VFS_PATH_MAX];
     if (copy_and_resolve_path(path_va, path, sizeof(path)) != 0)
         return -EINVAL;
@@ -356,6 +378,14 @@ void syscall_dispatch(struct trap_frame *frame)
 {
     uint64_t num = frame->rax;
     int64_t ret;
+
+    struct process *cur_proc = process_current();
+    if (cur_proc && num < 64 &&
+        (cur_proc->syscall_allow_mask & (1ULL << num)) == 0) {
+        trace_record(num, frame->rdi, frame->rsi, frame->rdx, -EPERM);
+        frame->rax = (uint64_t)(-EPERM);
+        return;
+    }
 
     switch (num) {
     case SYS_WRITE:
@@ -440,6 +470,10 @@ void syscall_dispatch(struct trap_frame *frame)
         trace_enable = frame->rdi ? 1 : 0;
         break;
     case SYS_SPAWN: {
+        if (!current_has_cap(CAP_PROC_SPAWN)) {
+            ret = -EPERM;
+            break;
+        }
         char path[VFS_PATH_MAX];
         if (copy_and_resolve_path(frame->rdi, path, sizeof(path)) != 0) {
             ret = -EINVAL;
@@ -449,9 +483,17 @@ void syscall_dispatch(struct trap_frame *frame)
         break;
     }
     case SYS_FORK:
+        if (!current_has_cap(CAP_PROC_SPAWN)) {
+            ret = -EPERM;
+            break;
+        }
         ret = user_fork(frame);
         break;
     case SYS_EXEC: {
+        if (!current_has_cap(CAP_PROC_SPAWN)) {
+            ret = -EPERM;
+            break;
+        }
         char path[VFS_PATH_MAX];
         if (copy_and_resolve_path(frame->rdi, path, sizeof(path)) != 0) {
             ret = -EINVAL;
@@ -465,6 +507,10 @@ void syscall_dispatch(struct trap_frame *frame)
         break;
     }
     case SYS_SETPGID: {
+        if (!current_has_cap(CAP_SYS_ADMIN)) {
+            ret = -EPERM;
+            break;
+        }
         struct process *cur = process_current();
         uint64_t pid = frame->rdi ? frame->rdi : (cur ? cur->pid : 0);
         uint64_t pgid = frame->rsi ? frame->rsi : pid;
@@ -487,11 +533,15 @@ void syscall_dispatch(struct trap_frame *frame)
     case SYS_KILL: {
         int64_t target = (int64_t)frame->rdi;
         int sig = (int)frame->rsi;
+        struct process *cur = process_current();
+        if (cur && target != (int64_t)cur->pid && !current_has_cap(CAP_KILL)) {
+            ret = -EPERM;
+            break;
+        }
         if (process_send_signal(target, sig) != 0) {
             ret = -ESRCH;
             break;
         }
-        struct process *cur = process_current();
         if (cur && (cur->pending_signals & ((1U << SIGKILL) | (1U << SIGTERM)))) {
             int fatal = (cur->pending_signals & (1U << SIGKILL)) ? SIGKILL : SIGTERM;
             (void)process_exit_current(128 + fatal);
@@ -593,6 +643,30 @@ void syscall_dispatch(struct trap_frame *frame)
             break;
         }
         ret = (int64_t)frame->rdi;
+        break;
+    }
+    case SYS_GETENTROPY:
+        ret = (int64_t)cpu_entropy64();
+        break;
+    case SYS_CAP_DROP: {
+        struct process *cur = process_current();
+        if (!cur) {
+            ret = -EPERM;
+            break;
+        }
+        cur->caps &= ~((uint32_t)frame->rdi);
+        ret = (int64_t)cur->caps;
+        break;
+    }
+    case SYS_SECCOMP: {
+        struct process *cur = process_current();
+        if (!cur) {
+            ret = -EPERM;
+            break;
+        }
+        /* Irreversible: can only restrict the allowlist further. */
+        cur->syscall_allow_mask &= frame->rdi;
+        ret = 0;
         break;
     }
     case SYS_WAIT: {

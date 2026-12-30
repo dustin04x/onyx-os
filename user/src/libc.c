@@ -381,3 +381,33 @@ long getcwd(char *buf, size_t size)
 {
     return syscall2(SYS_GETCWD, (long)buf, (long)size);
 }
+
+uint64_t __stack_chk_guard = 0x5959595959595959ULL;
+
+void __onyx_init_canary(void)
+{
+    uint64_t v = (uint64_t)syscall0(SYS_GETENTROPY);
+    if (v != 0)
+        __stack_chk_guard = v;
+}
+
+void __stack_chk_fail(void)
+{
+    puts("ring3: stack canary corrupted!\n");
+    sys_exit(134);
+}
+
+uint64_t getentropy64(void)
+{
+    return (uint64_t)syscall0(SYS_GETENTROPY);
+}
+
+long cap_drop(uint32_t mask)
+{
+    return syscall1(SYS_CAP_DROP, (long)mask);
+}
+
+long seccomp_allow(uint64_t allow_mask)
+{
+    return syscall1(SYS_SECCOMP, (long)allow_mask);
+}

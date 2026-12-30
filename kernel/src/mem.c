@@ -60,3 +60,15 @@ int memcmp(const void *lhs, const void *rhs, size_t n)
     }
     return 0;
 }
+
+ONYX_NO_LOOP_DIST
+int consttime_memcmp(const void *lhs, const void *rhs, size_t n)
+{
+    const volatile unsigned char *a = (const volatile unsigned char *)lhs;
+    const volatile unsigned char *b = (const volatile unsigned char *)rhs;
+    unsigned char diff = 0;
+
+    for (size_t i = 0; i < n; i++)
+        diff |= (unsigned char)(a[i] ^ b[i]);
+    return diff != 0;
+}

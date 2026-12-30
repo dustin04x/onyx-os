@@ -4,6 +4,7 @@
 #include "limine.h"
 #include "mem.h"
 #include "paging.h"
+#include "process.h"
 #include "serial.h"
 
 #define PAGE_SIZE       PAGE_SIZE_4K
@@ -301,8 +302,15 @@ uint64_t pages_alloc(unsigned int order)
     unsigned int k = order;
     while (k <= BUDDY_MAX_ORDER && g_free_lists[k] == 0)
         k++;
-    if (k > BUDDY_MAX_ORDER)
-        return 0;
+    if (k > BUDDY_MAX_ORDER) {
+        if (process_oom_kill() == 0) {
+            k = order;
+            while (k <= BUDDY_MAX_ORDER && g_free_lists[k] == 0)
+                k++;
+        }
+        if (k > BUDDY_MAX_ORDER)
+            return 0;
+    }
 
     uint64_t pa = g_free_lists[k];
     buddy_list_remove(k, pa);

@@ -14,6 +14,7 @@
 
 #include "paging.h"
 #include "alloc.h"
+#include "cpu.h"
 #include "idt.h"
 #include "mem.h"
 #include "bootinfo.h"
@@ -601,6 +602,38 @@ uint64_t paging_clone_user_space(uint64_t src_cr3)
     return dst_cr3;
 }
 
+uint64_t paging_count_user_pages(uint64_t cr3_pa)
+{
+    if (!cr3_pa)
+        return 0;
+    uint64_t count = 0;
+    struct page_table *pml4 = pt_from_pa(cr3_pa);
+    for (uint64_t i4 = 0; i4 < 256; i4++) {
+        uint64_t e4 = pml4->entries[i4];
+        if (!(e4 & PAGE_PRESENT) || (e4 & PAGE_HUGE))
+            continue;
+        struct page_table *pdpt = pt_from_pa(e4 & PTE_ADDR_MASK);
+        for (uint64_t i3 = 0; i3 < PT_ENTRIES; i3++) {
+            uint64_t e3 = pdpt->entries[i3];
+            if (!(e3 & PAGE_PRESENT) || (e3 & PAGE_HUGE))
+                continue;
+            struct page_table *pd = pt_from_pa(e3 & PTE_ADDR_MASK);
+            for (uint64_t i2 = 0; i2 < PT_ENTRIES; i2++) {
+                uint64_t e2 = pd->entries[i2];
+                if (!(e2 & PAGE_PRESENT) || (e2 & PAGE_HUGE))
+                    continue;
+                struct page_table *pt = pt_from_pa(e2 & PTE_ADDR_MASK);
+                for (uint64_t i1 = 0; i1 < PT_ENTRIES; i1++) {
+                    if ((pt->entries[i1] & (PAGE_PRESENT | PAGE_USER)) ==
+                        (PAGE_PRESENT | PAGE_USER))
+                        count++;
+                }
+            }
+        }
+    }
+    return count;
+}
+
 void paging_activate(uint64_t cr3_pa)
 {
     if (cr3_pa == 0)
@@ -819,9 +852,13 @@ void paging_init(const struct bootinfo *info)
     }
 
     /* ---------- Map kernel stack (4 KB pages) ---------- */
-    /* stack_va is page aligned, separated from the image by one guard page,
-     * and may cross a 2 MiB (PT/PD entry) boundary. */
-    uint64_t stack_va = KERNEL_VA_BASE + (num_pages + 1) * PAGE_SIZE;
+    /* stack_va is page aligned, separated from the image by at least one
+     * guard page, with a randomized KASLR-style page offset. */
+    uint64_t stack_aslr_pages = (cpu_entropy64() & 0x3FULL);
+    uint64_t max_stack_off = PD_RANGE_PAGES - 1 - KERNEL_STACK_PAGES - num_pages;
+    if (stack_aslr_pages > max_stack_off)
+        stack_aslr_pages = 0;
+    uint64_t stack_va = KERNEL_VA_BASE + (num_pages + 1 + stack_aslr_pages) * PAGE_SIZE;
     uint64_t stack_pa[KERNEL_STACK_PAGES];
     for (int i = 0; i < KERNEL_STACK_PAGES; i++) {
         stack_pa[i] = page_alloc();

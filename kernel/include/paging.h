@@ -66,6 +66,9 @@ uint64_t paging_clone_kernel(void);
  * (for fork). Returns new CR3 physical address or 0 on failure. */
 uint64_t paging_clone_user_space(uint64_t src_cr3);
 
+/* Count mapped 4 KB user pages in cr3_pa (for OOM killer). */
+uint64_t paging_count_user_pages(uint64_t cr3_pa);
+
 /* Free a per-process address space created by paging_clone_kernel(): all
  * lower-half user leaf pages, their page-table pages, and the PML4 itself.
  * Higher-half kernel/HHDM entries are shared and are never touched. */

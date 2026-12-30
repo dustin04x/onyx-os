@@ -1,5 +1,6 @@
 /* 8259 PIC remap, PIT timer and IRQ dispatch. */
 #include "irq.h"
+#include "coredump.h"
 #include "idt.h"
 #include "process.h"
 #include "serial.h"
@@ -34,6 +35,9 @@ static inline void io_wait(void)
 static volatile uint64_t g_timer_ticks;
 static volatile uint8_t g_spurious_irq7;
 static volatile uint8_t g_spurious_irq15;
+static volatile int g_watchdog_armed;
+static volatile uint64_t g_watchdog_timeout;
+static volatile uint64_t g_watchdog_deadline;
 
 static int cpu_has_apic(void)
 {
@@ -165,6 +169,10 @@ void irq_dispatch(struct trap_frame *frame)
 
     if (irq == 0) {
         g_timer_ticks++;
+        if (g_watchdog_armed && g_timer_ticks >= g_watchdog_deadline) {
+            pic_send_eoi(0);
+            kpanic("watchdog timeout");
+        }
         /* Preemptive scheduling (WS4 PR7): if a user process is running,
          * save its ring-3 context, mark it READY and requeue it, then drop
          * back to the scheduler via user_exit_asm() (which restores the
@@ -206,4 +214,22 @@ void irq_print_diagnostics(void)
     serial_write("/");
     serial_write_hex(inb(PIC2_DATA));
     serial_write("\n");
+}
+
+void watchdog_enable(uint64_t timeout_ticks)
+{
+    g_watchdog_timeout = timeout_ticks ? timeout_ticks : 500;
+    g_watchdog_deadline = g_timer_ticks + g_watchdog_timeout;
+    g_watchdog_armed = 1;
+}
+
+void watchdog_kick(void)
+{
+    if (g_watchdog_armed)
+        g_watchdog_deadline = g_timer_ticks + g_watchdog_timeout;
+}
+
+void watchdog_disable(void)
+{
+    g_watchdog_armed = 0;
 }

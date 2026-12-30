@@ -26,6 +26,11 @@ uint64_t timer_ticks(void);
 /* Wait until at least n additional timer ticks have elapsed (needs IF=1). */
 void timer_wait_ticks(uint64_t n);
 
+/* Watchdog timer (PIT-driven hang detection). */
+void watchdog_enable(uint64_t timeout_ticks);
+void watchdog_kick(void);
+void watchdog_disable(void);
+
 static inline void interrupts_enable(void)
 {
     __asm__ volatile("sti" : : : "memory");

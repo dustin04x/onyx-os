@@ -48,6 +48,14 @@ enum process_state {
 #define SIGCONT 18
 #define SIGSTOP 19
 
+/* Capability bits (no implicit root). */
+#define CAP_FS_WRITE   (1U << 0)
+#define CAP_PROC_SPAWN (1U << 1)
+#define CAP_KILL       (1U << 2)
+#define CAP_SYS_ADMIN  (1U << 3)
+#define CAP_NET_RAW    (1U << 4)
+#define CAP_ALL        (CAP_FS_WRITE | CAP_PROC_SPAWN | CAP_KILL | CAP_SYS_ADMIN | CAP_NET_RAW)
+
 struct fd_table; /* defined by the per-process fd table work (PR4) */
 
 struct process {
@@ -97,6 +105,8 @@ struct process {
     /* Preemptive priority scheduling, process group, signals, cwd, FPU/SSE. */
     uint64_t pgid;
     uint32_t pending_signals;
+    uint32_t caps;
+    uint64_t syscall_allow_mask;
     uint8_t priority;
     uint8_t quantum_left;
     int fpu_valid;
@@ -152,6 +162,9 @@ void process_save_context(struct process *proc, const struct trap_frame *frame);
 
 /* Send a signal to pid (or -pgid when pid < -1). Returns 0 or -1. */
 int process_send_signal(int64_t target, int sig);
+
+/* OOM killer: kill the largest non-init user process and free its memory. */
+int process_oom_kill(void);
 
 /* Mark proc READY and enqueue it (wake). Used when a waited-for child exits. */
 void process_wake(struct process *proc);

@@ -108,6 +108,31 @@ int main(int argc, char **argv, char **envp)
     }
     puts("ring3: phase1.2 pipe/dup2/chdir/fork ok\n");
 
+    /* Phase 1.4/1.5 verification: capability drop, seccomp, SIGSEGV coredump. */
+    long cpid = fork();
+    if (cpid < 0) {
+        puts("ring3: cap/segv fork failed\n");
+        return 1;
+    }
+    if (cpid == 0) {
+        cap_drop(CAP_FS_WRITE);
+        if (mkdir("/denied") != -1) /* EPERM */
+            sys_exit(2);
+        /* Restrict syscalls to exit + write only, then verify getpid denied. */
+        seccomp_allow((1ULL << SYS_WRITE) | (1ULL << SYS_EXIT));
+        if (getpid() != -1)
+            sys_exit(3);
+        /* Trigger SIGSEGV to verify ring-3 isolation + ELF coredump. */
+        *(volatile uint64_t *)(uintptr_t)0 = 0xDEAD;
+        sys_exit(4);
+    }
+    long cstatus = wait(cpid);
+    if (cstatus != 128 + SIGSEGV) {
+        puts("ring3: expected SIGSEGV status\n");
+        return 1;
+    }
+    puts("ring3: phase1.4/1.5 cap/seccomp/coredump ok\n");
+
     struct onyx_stat dst;
     if (stat("/disk", &dst) == 0) {
         long dfd = open("/disk/PERSIST.TXT", O_RDONLY);

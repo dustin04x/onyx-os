@@ -140,6 +140,8 @@ static int process_slot_blank(const struct process *p)
            p->wait_pid == 0 &&
            p->pgid == 0 &&
            p->pending_signals == 0 &&
+           p->caps == 0 &&
+           p->syscall_allow_mask == 0 &&
            p->priority == 0 &&
            p->quantum_left == 0 &&
            p->fpu_valid == 0 &&
@@ -198,10 +200,14 @@ struct process *process_create(uint64_t ppid, const char *name)
     slot->pid = pid;
     slot->ppid = ppid;
     slot->pgid = pid;
+    slot->caps = CAP_ALL;
+    slot->syscall_allow_mask = ~0ULL;
     if (ppid != PROCESS_PID_INVALID) {
         struct process *parent = process_find(ppid);
         if (parent) {
             slot->pgid = parent->pgid;
+            slot->caps = parent->caps;
+            slot->syscall_allow_mask = parent->syscall_allow_mask;
             memcpy(slot->cwd, parent->cwd, sizeof(slot->cwd));
         }
     }
@@ -380,6 +386,43 @@ int process_send_signal(int64_t target, int sig)
         }
     }
     return delivered ? 0 : -1;
+}
+
+int process_oom_kill(void)
+{
+    if (!g_initialized)
+        return -1;
+
+    struct process *victim = NULL;
+    uint64_t max_pages = 0;
+    for (int i = 0; i < MAX_PROCESSES; i++) {
+        struct process *p = &g_processes[i];
+        if (p->state == PROCESS_STATE_UNUSED ||
+            p->state == PROCESS_STATE_EXITED ||
+            p == g_current ||
+            p->pid == PROCESS_PID_INIT)
+            continue;
+        uint64_t pages = paging_count_user_pages(p->cr3);
+        if (!victim || pages > max_pages) {
+            victim = p;
+            max_pages = pages;
+        }
+    }
+    if (!victim)
+        return -1;
+
+    serial_write("oom-killer: killed pid=");
+    serial_write_dec(victim->pid);
+    serial_write(" pages=");
+    serial_write_dec(max_pages);
+    serial_write("\n");
+
+    process_terminate(victim, 128 + SIGKILL);
+    if (victim->cr3 != 0) {
+        paging_free_user_address_space(victim->cr3);
+        victim->cr3 = 0;
+    }
+    return 0;
 }
 
 void process_wake(struct process *proc)

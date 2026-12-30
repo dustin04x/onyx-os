@@ -14,6 +14,13 @@ _start:
     movq %rdx, environ(%rip)
     andq $-16, %rsp
     subq $8, %rsp              /* align for call */
+    pushq %rdi
+    pushq %rsi
+    pushq %rdx
+    call __onyx_init_canary
+    popq %rdx
+    popq %rsi
+    popq %rdi
     call main
     movl %eax, %edi
     movl $2, %eax              /* SYS_EXIT */
