@@ -201,5 +201,5 @@ class RemoteSession:
     async def __aenter__(self) -> RemoteSession:
         return self
 
-    async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
+    async def __aexit__(self, _exc_type: object, _exc: object, _tb: object) -> None:
         await self.close()

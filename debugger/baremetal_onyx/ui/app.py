@@ -156,7 +156,7 @@ class OnyxApp(App[None]):
         ) or self.active_panel == 1
         self.query_one("#side-column", Vertical).display = (not narrow) or self.active_panel != 1
 
-    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+    def check_action(self, action: str, _parameters: tuple[object, ...]) -> bool | None:
         state = self.controller.snapshot.state
         if action in (
             "continue",
