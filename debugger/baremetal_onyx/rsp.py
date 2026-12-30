@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from types import MappingProxyType
-from collections.abc import Mapping
 import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from enum import Enum
+from types import MappingProxyType
 
 
 class RSPError(ValueError):
@@ -131,5 +132,111 @@ def parse_stop_reply(payload: bytes | str) -> StopReply:
     if kind == b"W":
         return StopReply(signal=None, reason="exited", exit_code=value)
     if kind == b"X":
-        return StopReply(signal=value, reason="exited")
+        return StopReply(signal=value, reason="terminated")
     raise RSPError(f"unsupported stop reply type: {kind!r}")
+
+
+class StopReasonKind(str, Enum):
+    """Structured classification of why a target stopped or exited."""
+
+    SIGNAL = "signal"
+    BREAKPOINT = "breakpoint"
+    WATCHPOINT = "watchpoint"
+    RWATCHPOINT = "rwatchpoint"
+    AWATCHPOINT = "awatchpoint"
+    PAUSED = "paused"
+    EXITED = "exited"
+    TERMINATED = "terminated"
+
+
+@dataclass(frozen=True)
+class StopReason:
+    """A structured, target-reported reason for a stop or exit.
+
+    ``kind`` is the classification; ``signal``/``exit_code``/``address`` carry
+    the reason-specific detail when the target reports it. ``fields`` preserves
+    the raw stop-reply fields for diagnostics.
+    """
+
+    kind: StopReasonKind
+    signal: int | None = None
+    thread: str | None = None
+    address: int | None = None
+    exit_code: int | None = None
+    fields: Mapping[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "fields", MappingProxyType(dict(self.fields)))
+
+
+_WATCHPOINT_FIELD_KINDS = {
+    "watch": StopReasonKind.WATCHPOINT,
+    "rwatch": StopReasonKind.RWATCHPOINT,
+    "awatch": StopReasonKind.AWATCHPOINT,
+}
+
+_HEX_ADDRESS = re.compile(r"[0-9a-fA-F]+")
+
+
+def _parse_hex_address(raw: str | None) -> int | None:
+    """Parse a hex address from a stop-reply field, rejecting negatives and
+    malformed values so ``-1`` or garbage never becomes a negative address."""
+    if not raw or not _HEX_ADDRESS.fullmatch(raw):
+        return None
+    return int(raw, 16)
+
+
+def classify_stop_reply(reply: StopReply) -> StopReason:
+    """Classify a parsed stop reply into a structured :class:`StopReason`.
+
+    Pure in the reply: no target state (breakpoints, live registers) is
+    consulted. Watchpoint fields, signal numbers and exit codes are mapped to
+    kinds; the target's own field takes precedence over signal heuristics.
+    """
+    if reply.reason == "exited":
+        return StopReason(
+            StopReasonKind.EXITED,
+            signal=reply.signal,
+            thread=reply.thread,
+            exit_code=reply.exit_code,
+            fields=reply.fields,
+        )
+    if reply.reason == "terminated":
+        return StopReason(
+            StopReasonKind.TERMINATED,
+            signal=reply.signal,
+            thread=reply.thread,
+            fields=reply.fields,
+        )
+    # Breakpoints are reported either via an explicit reason or the ``swbreak``
+    # field; they take precedence over signal and watchpoint heuristics.
+    if reply.reason == "breakpoint" or "swbreak" in reply.fields:
+        return StopReason(
+            StopReasonKind.BREAKPOINT,
+            signal=reply.signal,
+            thread=reply.thread,
+            address=_parse_hex_address(reply.fields.get("swbreak")),
+            fields=reply.fields,
+        )
+    for field_name, kind in _WATCHPOINT_FIELD_KINDS.items():
+        if field_name in reply.fields:
+            return StopReason(
+                kind,
+                signal=reply.signal,
+                thread=reply.thread,
+                address=_parse_hex_address(reply.fields.get(field_name)),
+                fields=reply.fields,
+            )
+    if reply.signal == 2:
+        return StopReason(
+            StopReasonKind.PAUSED,
+            signal=reply.signal,
+            thread=reply.thread,
+            fields=reply.fields,
+        )
+    return StopReason(
+        StopReasonKind.SIGNAL,
+        signal=reply.signal,
+        thread=reply.thread,
+        fields=reply.fields,
+    )

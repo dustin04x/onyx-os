@@ -3,17 +3,17 @@
 This module is pure host-side analysis: it reads an ELF file with pyelftools and
 exposes an immutable :class:`SymbolTable`.  It never talks to the target, a UI,
 or any socket.  Symbols come exclusively from ``.symtab`` entries whose type is
-``STT_FUNC`` and which are defined (not ``SHN_UNDEF``).  Named symbols with a
-size of zero are retained for name/nearest lookups, but they never define a
-range for ``containing``, disassembly anchoring, or CFG construction.
+``STT_FUNC`` or ``STT_OBJECT`` and which are defined (not ``SHN_UNDEF``).
+Function symbols drive lookup/disassembly/CFG/unwind; object symbols describe
+global/static data objects for live value inspection.
 """
 
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Iterator
 
 from elftools.common.exceptions import ELFError
 from elftools.elf.elffile import ELFFile
@@ -47,6 +47,19 @@ class Symbol:
         Size-zero symbols never contain an address.
         """
         return self.size > 0 and self.address <= address < self.end
+
+
+@dataclass(frozen=True)
+class ObjectSymbolEntry:
+    """A global/static data object symbol from an ELF ``.symtab``."""
+
+    name: str
+    address: int
+    size: int
+
+    @property
+    def end(self) -> int:
+        return self.address + self.size
 
 
 @dataclass(frozen=True)
@@ -112,12 +125,66 @@ def _parse_elf_functions(path: Path) -> tuple[Symbol, ...]:
     return tuple(symbols)
 
 
+
+def _parse_elf_objects(path: Path) -> tuple[ObjectSymbolEntry, ...]:
+    if not path.exists():
+        raise SymbolTableError(f"ELF file not found: {path}")
+    if not path.is_file():
+        raise SymbolTableError(f"ELF path is not a regular file: {path}")
+
+    try:
+        with path.open("rb") as stream:
+            elf = ELFFile(stream)
+            symtab = elf.get_section_by_name(".symtab")
+            if symtab is None or not hasattr(symtab, "iter_symbols"):
+                raise SymbolTableError(
+                    f"no .symtab section in {path} (file may be stripped)"
+                )
+
+            objects: list[ObjectSymbolEntry] = []
+            for entry in symtab.iter_symbols():
+                info = entry["st_info"]
+                if info["type"] != "STT_OBJECT":
+                    continue
+                if entry["st_shndx"] == "SHN_UNDEF":
+                    continue
+                name = entry.name
+                if not name:
+                    continue
+                address = int(entry["st_value"])
+                size = int(entry["st_size"])
+                if size < 0:
+                    size = 0
+                objects.append(ObjectSymbolEntry(name=name, address=address, size=size))
+    except SymbolTableError:
+        raise
+    except FileNotFoundError as exc:
+        raise SymbolTableError(f"ELF file not found: {path}") from exc
+    except IsADirectoryError as exc:
+        raise SymbolTableError(f"ELF path is not a regular file: {path}") from exc
+    except PermissionError as exc:
+        raise SymbolTableError(f"cannot read ELF file {path}: {exc}") from exc
+    except OSError as exc:
+        raise SymbolTableError(f"cannot read ELF file {path}: {exc}") from exc
+    except (ELFError, ValueError, KeyError, TypeError, IndexError) as exc:
+        raise SymbolTableError(f"not a valid ELF file: {path}: {exc}") from exc
+
+    return tuple(objects)
+
+
 class SymbolTable:
     """Immutable, address-sorted collection of ELF function symbols."""
 
-    def __init__(self, symbols: Iterable[Symbol] = ()) -> None:
+    def __init__(
+        self,
+        symbols: Iterable[Symbol] = (),
+        object_symbols: Iterable[ObjectSymbolEntry] = (),
+    ) -> None:
         self._symbols: tuple[Symbol, ...] = tuple(
             sorted(symbols, key=lambda sym: (sym.address, sym.name, sym.size))
+        )
+        self._object_symbols: tuple[ObjectSymbolEntry, ...] = tuple(
+            sorted(object_symbols, key=lambda sym: (sym.address, sym.name, sym.size))
         )
         by_name: dict[str, list[Symbol]] = {}
         by_address: dict[int, list[Symbol]] = {}
@@ -130,14 +197,22 @@ class SymbolTable:
         }
 
     @classmethod
-    def from_elf(cls, path: str | os.PathLike[str]) -> "SymbolTable":
-        """Load function symbols from an ELF file's ``.symtab``."""
-        return cls(_parse_elf_functions(Path(path)))
+    def from_elf(cls, path: str | os.PathLike[str]) -> SymbolTable:
+        """Load function and object symbols from an ELF file's ``.symtab``."""
+        return cls(
+            _parse_elf_functions(Path(path)),
+            _parse_elf_objects(Path(path)),
+        )
 
     @property
     def symbols(self) -> tuple[Symbol, ...]:
         """All symbols, sorted by address (then name and size)."""
         return self._symbols
+
+    @property
+    def object_symbols(self) -> tuple[ObjectSymbolEntry, ...]:
+        """All data-object symbols, sorted by address (then name and size)."""
+        return self._object_symbols
 
     def __iter__(self) -> Iterator[Symbol]:
         return iter(self._symbols)

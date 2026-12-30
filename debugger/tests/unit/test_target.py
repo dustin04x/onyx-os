@@ -4,7 +4,6 @@ import asyncio
 import contextlib
 
 import pytest
-
 from baremetal_onyx.registers import (
     RegisterLayout,
     RegisterSet,
@@ -12,9 +11,8 @@ from baremetal_onyx.registers import (
     encode_registers,
 )
 from baremetal_onyx.remote import RemoteError
-from baremetal_onyx.rsp import StopReply
-from baremetal_onyx.target import Target, TargetError, TargetState
-
+from baremetal_onyx.rsp import StopReasonKind, StopReply
+from baremetal_onyx.target import Target, TargetError, TargetState, UnsupportedError
 
 TARGET_XML = b'<target><architecture>i386:x86-64</architecture><feature name="core"><reg name="rip" bitsize="64"/><reg name="rsp" bitsize="64"/></feature></target>'
 
@@ -48,8 +46,8 @@ class FakeRemote:
         if command.startswith(b"m"):
             if self.fail_memory:
                 raise RemoteError("target rejected memory read")
-            address_text, length_text = command[1:].split(b",", 1)
-            address, length = int(address_text, 16), int(length_text, 16)
+            address_bytes, length_bytes = command[1:].split(b",", 1)
+            address, length = int(address_bytes, 16), int(length_bytes, 16)
             return bytes(self.memory.get(address + i, 0) for i in range(length)).hex().encode()
         if command.startswith((b"Z0,", b"z0,")):
             return self.z0_reply
@@ -594,7 +592,7 @@ class WriteRemote(FakeRemote):
             return b"OK"
         if command == b"g":
             self.commands.append(command)
-            return encode_registers(self.layout, self.regs).hex().encode("ascii")
+            return bytes(encode_registers(self.layout, self.regs).hex().encode("ascii"))
         if command.startswith((b"Z2,", b"Z3,", b"Z4,")):
             self.commands.append(command)
             self.watch_commands.append(command)
@@ -859,9 +857,9 @@ def test_normalize_watchpoint_kind_aliases() -> None:
     for bad in ("bogus", ""):
         with pytest.raises(ValueError, match="unknown watchpoint kind"):
             normalize_watchpoint_kind(bad)
-    for bad in (2, True):
+    for non_string in (2, True):
         with pytest.raises(ValueError, match="must be one of"):
-            normalize_watchpoint_kind(bad)  # type: ignore[arg-type]
+            normalize_watchpoint_kind(non_string)  # type: ignore[arg-type]
 
 
 def test_classify_stop_sigtrap_at_breakpoint_rip_is_breakpoint() -> None:
@@ -881,3 +879,110 @@ def test_classify_stop_non_sigtrap_signal_at_breakpoint_rip_stays_signal() -> No
     assert classified.reason == "signal"
     assert classified.signal == 6
     assert target.state is TargetState.STOPPED
+
+
+@pytest.mark.asyncio
+async def test_read_memory_batched_coalesces_adjacent_ranges_into_one_packet() -> None:
+    remote = FakeRemote()
+    target = Target(remote, packet_size=0x40)
+    target.state = TargetState.STOPPED
+    data = await target.read_memory_batched([(0x1000, 8), (0x1008, 8)])
+
+    m_commands = [command for command in remote.commands if command.startswith(b"m")]
+    assert m_commands == [b"m1000,10"]
+    assert data[0x1000] == bytes((offset + 0x90) & 0xFF for offset in range(8))
+    assert data[0x1008] == bytes((offset + 0x90) & 0xFF for offset in range(8, 16))
+
+
+@pytest.mark.asyncio
+async def test_read_memory_batched_absorbs_nearby_ranges_within_packet_cap() -> None:
+    remote = FakeRemote()
+    target = Target(remote, packet_size=0x1000)
+    target.state = TargetState.STOPPED
+    data = await target.read_memory_batched([(0x1000, 64), (0x1040, 64)])
+
+    m_commands = [command for command in remote.commands if command.startswith(b"m")]
+    assert m_commands == [b"m1000,80"]
+    expected = bytes((offset + 0x90) & 0xFF for offset in range(128))
+    assert data[0x1000] == expected[:64]
+    assert data[0x1040] == expected[64:]
+
+
+@pytest.mark.asyncio
+async def test_read_memory_batched_issues_one_packet_per_separated_chunk() -> None:
+    remote = FakeRemote()
+    target = Target(remote, packet_size=0x40)
+    target.state = TargetState.STOPPED
+    await target.read_memory_batched([(0x1000, 4), (0x1020, 4)])
+
+    m_commands = [command for command in remote.commands if command.startswith(b"m")]
+    assert m_commands == [b"m1000,4", b"m1020,4"]
+
+
+@pytest.mark.asyncio
+async def test_read_memory_batched_propagates_per_chunk_errors() -> None:
+    class FailSecondChunk(FakeRemote):
+        def __init__(self) -> None:
+            super().__init__()
+            self.m_count = 0
+
+        async def request(
+            self, command: bytes, *, timeout: float | None = None
+        ) -> bytes:
+            if command.startswith(b"m"):
+                self.m_count += 1
+                if self.m_count == 2:
+                    raise RemoteError("chunk 2 dropped")
+                return await super().request(command, timeout=timeout)
+            return await super().request(command, timeout=timeout)
+
+    remote = FailSecondChunk()
+    target = Target(remote, packet_size=0x40)
+    target.state = TargetState.STOPPED
+    # (0x1000, 8) then (0x1020, 8): span 40 bytes > 16-byte cap -> two chunks.
+    with pytest.raises(TargetError, match="memory"):
+        await target.read_memory_batched([(0x1000, 8), (0x1020, 8)])
+    assert remote.m_count == 2
+
+
+@pytest.mark.asyncio
+async def test_read_memory_batched_rejects_bad_ranges() -> None:
+    target = _stopped_target()
+    for bad in (
+        [(-1, 1)],
+        [(0, 0)],
+        [(0, -1)],
+        [(True, 1)],
+        [(0, True)],
+        [((1 << 64) - 1, 2)],
+    ):
+        with pytest.raises(ValueError):
+            await target.read_memory_batched(bad)
+    target.state = TargetState.RUNNING
+    with pytest.raises(TargetError, match="stopped"):
+        await target.read_memory_batched([(0x1000, 1)])
+    target.state = TargetState.STOPPED
+    assert await target.read_memory_batched([]) == {}
+
+
+def test_stop_reason_returns_structured_classification() -> None:
+    target = _stopped_target()
+    assert target.stop_reason is None
+    target.stop_reply = StopReply(
+        signal=5, reason="signal", thread="1", fields={"thread": "1", "watch": "2000"}
+    )
+    reason = target.stop_reason
+    assert reason is not None
+    assert reason.kind is StopReasonKind.WATCHPOINT
+    assert reason.address == 0x2000
+    assert reason.signal == 5
+    assert reason.thread == "1"
+
+
+@pytest.mark.asyncio
+async def test_threads_and_process_info_are_unsupported_stubs() -> None:
+    target = _stopped_target()
+    with pytest.raises(UnsupportedError, match="thread"):
+        await target.threads()
+    with pytest.raises(UnsupportedError, match="process"):
+        await target.process_info()

@@ -1,7 +1,9 @@
 /* 8259 PIC remap, PIT timer and IRQ dispatch. */
 #include "irq.h"
 #include "idt.h"
+#include "process.h"
 #include "serial.h"
+#include "user.h"
 
 #define PIC1_CMD  0x20
 #define PIC1_DATA 0x21
@@ -163,6 +165,22 @@ void irq_dispatch(struct trap_frame *frame)
 
     if (irq == 0) {
         g_timer_ticks++;
+        /* Preemptive scheduling (WS4 PR7): if a user process is running,
+         * save its ring-3 context, mark it READY and requeue it, then drop
+         * back to the scheduler via user_exit_asm() (which restores the
+         * kernel stack saved by user_enter/user_resume). */
+        struct process *cur = process_current();
+        if (cur && cur->state == PROCESS_STATE_RUNNING) {
+            process_save_context(cur, frame);
+            cur->ctx_valid = 1;
+            cur->state = PROCESS_STATE_READY;
+            (void)ready_enqueue(cur);
+            process_clear_current();
+            g_user_exit_status = 0;
+            pic_send_eoi(0);
+            user_exit_asm();
+            /* Unreachable. */
+        }
         pic_send_eoi(0);
         return;
     }

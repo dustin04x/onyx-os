@@ -3,11 +3,15 @@
 #include <stdint.h>
 
 #include "bootinfo.h"
+#include "cpu.h"
 #include "gdt.h"
 #include "idt.h"
+#include "klog.h"
 #include "onyx.h"
 #include "limine.h"
 #include "paging.h"
+#include "process.h"
+#include "selftest.h"
 #include "serial.h"
 #include "workload.h"
 
@@ -28,6 +32,7 @@ static volatile uint64_t limine_requests_end_marker[2] =
 void kmain(void)
 {
     serial_init();
+    klog_init();
     serial_write(ONYX_NAME " version " ONYX_VERSION " serial boot\n");
 
     if (!LIMINE_BASE_REVISION_SUPPORTED(limine_base_revision)) {
@@ -48,20 +53,26 @@ void kmain(void)
                  "syscall 0x80, #DF=IST1)\n");
     serial_write("PIC masked; interrupts disabled until paging\n");
 
+    cpu_detect_smep_smap();
+    cpu_enable_smep_smap();
+    cpu_init_canary();
+
     struct bootinfo info;
     bootinfo_collect(&info);
     bootinfo_print(&info);
 
+    process_init();
+    if (process_table_check() != 0) {
+        serial_write("ERROR: process table self-check failed\n");
+        serial_halt_forever();
+    }
+
     serial_write(ONYX_NAME " serial boot OK\n");
 
 #ifdef ONYX_SELFTEST_UD
-    serial_write("selftest: executing ud2 (#UD, no hardware error code)\n");
-    __asm__ volatile("ud2");
-    serial_halt_forever();
+    selftest_ud2();
 #elif defined(ONYX_SELFTEST_GP)
-    serial_write("selftest: loading invalid data segment selector 0x1234 (#GP)\n");
-    __asm__ volatile("mov $0x1234, %%ax\n\tmov %%ax, %%ds" : : : "ax");
-    serial_halt_forever();
+    selftest_gp();
 #else
     /* Enable ONYX page tables, switch stacks, and enter the workload loop.
      * paging_init never returns. */

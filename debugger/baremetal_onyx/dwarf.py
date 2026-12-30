@@ -9,12 +9,13 @@ clear errors instead of fabricated values.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
-from pathlib import Path
 import math
 import re
 import struct
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
 
 from elftools.common.exceptions import ELFError
 from elftools.dwarf.dwarf_expr import DWARFExprParser
@@ -111,7 +112,7 @@ class VariableLocation:
 @dataclass(frozen=True)
 class MemberInfo:
     name: str
-    type: "TypeInfo"
+    type: TypeInfo
     offset: int = 0
     bit_size: int | None = None
 
@@ -125,8 +126,8 @@ class TypeInfo:
     byte_size: int | None = None
     signed: bool | None = None
     encoding: int | None = None
-    pointee: "TypeInfo | None" = None
-    element: "TypeInfo | None" = None
+    pointee: TypeInfo | None = None
+    element: TypeInfo | None = None
     dimensions: tuple[int | None, ...] = ()
     members: tuple[MemberInfo, ...] = ()
 
@@ -314,7 +315,7 @@ def _parse_location_attr(
         return (), "variable has no DW_AT_location attribute"
     try:
         parsed = location_parser.parse_from_attribute(
-            attr, cu["version"], die  # type: ignore[index]
+            attr, cu["version"], die  # type: ignore[index, arg-type]
         )
     except Exception as exc:
         return (), f"unsupported DWARF location attribute: {exc}"
@@ -322,7 +323,7 @@ def _parse_location_attr(
         if hasattr(parsed, "loc_expr"):
             ops = _parse_expr_ops(parsed.loc_expr, expr_parser)
             return (VariableLocation(ops, None),), None
-        if isinstance(parsed, (list, tuple)):
+        if isinstance(parsed, list | tuple):
             base = cu_low
             locations: list[VariableLocation] = []
             for entry in parsed:
@@ -466,16 +467,17 @@ class _TypeResolver:
             suffix = "".join(
                 f"[{dim if dim is not None else ''}]" for dim in dims
             )
+            array_size: int | None
             if element.byte_size is None or any(dim is None for dim in dims):
-                size = None
+                array_size = None
             else:
-                size = element.byte_size
+                array_size = element.byte_size
                 for dim in dims:
-                    size *= int(dim)  # type: ignore[arg-type]
+                    array_size *= int(dim)  # type: ignore[arg-type]
             return TypeInfo(
                 "array",
                 f"{element.name}{suffix}",
-                size,
+                array_size,
                 element=element,
                 dimensions=tuple(dims),
             )
@@ -497,7 +499,7 @@ class _TypeResolver:
                     value = location_attr.value
                     if isinstance(value, int):
                         offset = value
-                    elif isinstance(value, (list, tuple)):
+                    elif isinstance(value, list | tuple):
                         # Common expression: DW_OP_plus_uconst <offset>.
                         if len(value) >= 2 and value[0] in (0x23, 0x24):
                             offset = int(value[1])
@@ -923,12 +925,12 @@ def format_value(
         budget = [MAX_ARRAY_ELEMENTS]
     kind = type_info.kind
     if kind == "pointer":
-        size = type_info.byte_size or 8
-        raw = _require_bytes(data, size, type_info.name)
+        pointer_size = type_info.byte_size or 8
+        raw = _require_bytes(data, pointer_size, type_info.name)
         return f"0x{int.from_bytes(raw, 'little'):x}"
     if kind in ("base", "enum"):
-        size = type_info.byte_size
-        raw = _require_bytes(data, size, type_info.name)
+        scalar_size = type_info.byte_size
+        raw = _require_bytes(data, scalar_size, type_info.name)
         formatted = _format_scalar_encoding(type_info.encoding, raw)
         if formatted is not None:
             return formatted
@@ -939,6 +941,7 @@ def format_value(
         element = type_info.element
         if element is None or element.byte_size is None or element.byte_size <= 0:
             raise DwarfError(f"array {type_info.name} has an unknown element size")
+        element_size = element.byte_size
         if type_info.byte_size is None:
             raw = data
         elif type_info.byte_size <= 0:
@@ -946,7 +949,7 @@ def format_value(
         else:
             raw = _require_bytes(data, type_info.byte_size, type_info.name)
         dimensions = type_info.dimensions or (None,)
-        total = len(raw) // element.byte_size
+        total = len(raw) // element_size
         if total <= 0:
             raise DwarfError(f"array {type_info.name} has no element data")
         truncated = total > MAX_ARRAY_ELEMENTS
@@ -958,7 +961,7 @@ def format_value(
             parts = [
                 format_value(
                     element,
-                    raw[index * element.byte_size : (index + 1) * element.byte_size],
+                    raw[index * element_size : (index + 1) * element_size],
                     depth=depth + 1,
                     budget=budget,
                 )
@@ -980,16 +983,16 @@ def format_value(
                         items.append("...")
                         break
                     budget[0] -= 1
-                    start = offset + index * element.byte_size
+                    start = offset + index * element_size
                     items.append(
                         format_value(
                             element,
-                            raw[start : start + element.byte_size],
+                            raw[start : start + element_size],
                             depth=depth + 1,
                             budget=budget,
                         )
                     )
-                return "[" + ", ".join(items) + "]", offset + count * element.byte_size
+                return "[" + ", ".join(items) + "]", offset + count * element_size
             sub_count = 1
             for next_dim in dimensions[dim_index + 1 :]:
                 if next_dim is None:
@@ -1011,23 +1014,27 @@ def format_value(
         text, _ = render(0, 0, total)
         return text
     if kind in ("struct", "union"):
-        size = type_info.byte_size
-        raw = _require_bytes(data, size, type_info.name) if size is not None else data
+        struct_size = type_info.byte_size
+        raw = (
+            _require_bytes(data, struct_size, type_info.name)
+            if struct_size is not None
+            else data
+        )
         if not type_info.members:
             return "{}"
         selected = type_info.members[:1] if kind == "union" else type_info.members
-        parts: list[str] = []
+        member_parts: list[str] = []
         for member in selected:
             if member.bit_size is not None:
-                parts.append(f"{member.name}=<bitfield>")
+                member_parts.append(f"{member.name}=<bitfield>")
                 continue
             member_size = member.type.byte_size
             if member.offset < 0 or member_size is None:
-                parts.append(f"{member.name}=<unavailable>")
+                member_parts.append(f"{member.name}=<unavailable>")
                 continue
             end = member.offset + member_size
             if end > len(raw):
-                parts.append(f"{member.name}=<truncated>")
+                member_parts.append(f"{member.name}=<truncated>")
                 continue
             try:
                 text = format_value(
@@ -1038,13 +1045,13 @@ def format_value(
                 )
             except DwarfError as exc:
                 text = f"<{exc}>"
-            parts.append(f"{member.name} = {text}")
-        return "{" + ", ".join(parts) + "}"
+            member_parts.append(f"{member.name} = {text}")
+        return "{" + ", ".join(member_parts) + "}"
     if kind == "opaque":
-        size = type_info.byte_size
-        if size is None:
+        opaque_size = type_info.byte_size
+        if opaque_size is None:
             raise DwarfError(f"opaque type {type_info.name} has no byte size")
-        raw = _require_bytes(data, size, type_info.name)
+        raw = _require_bytes(data, opaque_size, type_info.name)
         return f"<{type_info.name} 0x{int.from_bytes(raw, 'little'):x}>"
     raise DwarfError(f"cannot format value of unsupported type {type_info.name!r}")
 
@@ -1072,7 +1079,7 @@ def _parse_cfi(dwarfinfo: object) -> tuple[CfiFunction, ...]:
         if address_range <= 0:
             continue
         try:
-            decoded = entry.get_decoded()
+            decoded = entry.get_decoded()  # type: ignore[attr-defined]
         except Exception:
             continue
         rows: list[CfaRow] = []
@@ -1123,7 +1130,7 @@ class DwarfInfo:
         self._target_functions = target_functions
 
     @classmethod
-    def from_elf(cls, path: str | Path) -> "DwarfInfo":
+    def from_elf(cls, path: str | Path) -> DwarfInfo:
         try:
             with open(path, "rb") as stream:
                 try:
@@ -1149,7 +1156,7 @@ class DwarfInfo:
             raise DwarfError(f"malformed DWARF data in {path}: {exc}") from exc
 
     @classmethod
-    def _from_dwarfinfo(cls, dwarfinfo: object, path: object) -> "DwarfInfo":
+    def _from_dwarfinfo(cls, dwarfinfo: object, path: object) -> DwarfInfo:
         try:
             expr_parser = DWARFExprParser(dwarfinfo.structs)  # type: ignore[attr-defined]
             location_lists = None
@@ -1189,7 +1196,7 @@ class DwarfInfo:
         if not cus:
             raise DwarfError(f"ELF has no DWARF compilation units: {path}")
 
-        for cu in cus:
+        def parse_cu(cu: Any) -> None:
             try:
                 top = cu.get_top_DIE()
                 cu_low = _attr_int(top, "DW_AT_low_pc") or 0
@@ -1211,7 +1218,7 @@ class DwarfInfo:
                         try:
                             target_die = die.get_DIE_from_attribute("DW_AT_type")  # type: ignore[attr-defined]
                             resolved_type = resolver.resolve_die(target_die)
-                        except Exception as exc:
+                        except Exception:
                             resolved_type = TypeInfo("unknown", "unavailable")
                     location_attr = getattr(die, "attributes", {}).get("DW_AT_location")
                     if location_attr is None:
@@ -1288,7 +1295,7 @@ class DwarfInfo:
                     )
 
                 def walk_top(die: object) -> None:
-                    tag = die.tag
+                    tag = getattr(die, "tag", None)
                     if tag == "DW_TAG_namespace":
                         for child in die.iter_children():  # type: ignore[attr-defined]
                             walk_top(child)
@@ -1307,7 +1314,10 @@ class DwarfInfo:
             except Exception:
                 # Skip one malformed compilation unit but keep whatever valid
                 # globals/functions were parsed from the remaining units.
-                continue
+                return
+
+        for cu in cus:
+            parse_cu(cu)
 
         return cls(
             address_size=address_size,
@@ -1354,6 +1364,15 @@ class DwarfInfo:
         if include_globals:
             selected.extend(self._globals)
         return tuple(selected)
+
+    def has_cfi(self) -> bool:
+        """Return whether any CFI frame rules are available for this ELF."""
+        return bool(self._cfi)
+
+    @property
+    def cfi(self) -> tuple[CfiFunction, ...]:
+        """Parsed CFI function rules (read-only)."""
+        return self._cfi
 
     def compute_cfa(self, pc: int, registers: Mapping[str, int]) -> int:
         """Compute the canonical frame address for ``pc`` from CFI rules."""

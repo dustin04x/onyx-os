@@ -1,8 +1,10 @@
 /* BAREMETAL: ONYX 4-level paging and physical page allocator.
  *
  * paging_init() builds PML4/PDPT/PD/PT page tables using Limine's memmap +
- * HHDM, maps the kernel higher-half image and the direct physical map (HHDM),
- * then switches CR3 and stack via paging_enable (assembly) and never returns.
+ * HHDM, maps the kernel higher-half image (one 4 KB PT per 2 MiB window, so
+ * images larger than 2 MiB use multiple page tables) and the direct physical
+ * map (HHDM), then switches CR3 and stack via paging_enable (assembly) and
+ * never returns.
  *
  * page_alloc()/page_free() manage 4 KB physical pages via a bump allocator
  * plus a free list over Limine usable memory.  Kernel page tables live in the
@@ -63,8 +65,28 @@ int paging_check_user_access(uint64_t va, size_t len, int write);
 /* Physical address of the kernel PML4 (for CR3 switches). */
 uint64_t paging_pml4_phys(void);
 
+/* Physical address of the original kernel PML4 (never changes). */
+uint64_t paging_kernel_pml4_phys(void);
+
+/* Clone the kernel higher-half/HHDM mappings into a fresh PML4 and return
+ * its physical address (a per-process address space). Returns 0 on failure. */
+uint64_t paging_clone_kernel(void);
+
+/* Free a per-process address space created by paging_clone_kernel(): all
+ * lower-half user leaf pages, their page-table pages, and the PML4 itself.
+ * Higher-half kernel/HHDM entries are shared and are never touched. */
+void paging_free_user_address_space(uint64_t cr3_pa);
+
+void paging_activate(uint64_t cr3_pa);
+
+/* Activate the given PML4 as the current address space (updates g_pml4 and
+ * writes CR3). */
+
 /* Nonzero when EFER.NXE was enabled during paging_init(). */
 int paging_nx_enabled(void);
+
+/* Post-boot W^X remap: tighten permissions per section. */
+void paging_apply_wx(void);
 
 /* Kernel virtual <-> physical helpers for low kernel mappings. */
 uint64_t paging_hhdm_offset(void);

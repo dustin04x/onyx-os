@@ -45,6 +45,19 @@ env -u NO_COLOR COLORTERM=truecolor vhs docs/recordings/boot.tape
 env -u NO_COLOR COLORTERM=truecolor vhs docs/recordings/debugger.tape
 ```
 
+## Video
+
+A silent, 5:20 YouTube-style explainer renders from the Remotion project in
+`video/`:
+
+- [Explainer video](docs/video/onyx-explained.mp4) — 1920×1080, 30 fps, H.264,
+  no audio track and no subtitle files; the lower ~14% is kept clear for
+  captions added at upload time.
+- [Production prompt](docs/video/PROMPT.md) — the full visual/accuracy brief.
+- [Voiceover and on-screen copy](docs/video/SCRIPT.md) — scene timings and script.
+- [Render and asset notes](docs/video/README.md) — reproducible render command
+  and how the real terminal footage was captured.
+
 ## Architecture
 
 ```mermaid
@@ -76,9 +89,9 @@ flowchart LR
 
 | Component | Responsibility |
 |---|---|
-| **Kernel** | Limine base revision 6 boot, higher-half entry, own GDT/TSS/IDT, 4-level paging with a physical page allocator, 8259 PIC + 100 Hz PIT, polled COM1 serial, exception diagnostics |
-| **Userspace** | One ring-3 init ELF from Limine modules; int `0x80` `write`, `exit`, `ticks`, `yield`, `getpid`, `open`, `read`, `close`; read-only module-backed VFS |
-| **Debugger** | Textual TUI over an async RSP controller: live disassembly, single-function CFG, registers, ELF symbols, memory, DWARF variables, software breakpoints, `Z2`/`Z3`/`Z4` watchpoints, register/memory writes |
+| **Kernel** | Limine base revision 6 boot, higher-half entry, own GDT/TSS/IDT, 4-level paging with a physical page allocator, 8259 PIC + 100 Hz PIT, polled COM1 serial, exception diagnostics, klog ring buffer |
+| **Userspace** | One ring-3 init ELF from Limine modules; int `0x80` `write`, `exit`, `ticks`, `yield`, `getpid`, `open`, `read`, `close`; module-backed VFS plus writable ramfs; per-process address spaces and fd tables |
+| **Debugger** | Textual TUI over an async RSP controller: live disassembly, single-function CFG, registers, ELF function and object symbols, memory, DWARF variables and source mapping, stack unwinding, software breakpoints, `Z2`/`Z3`/`Z4` watchpoints, register/memory writes |
 | **Targets & checks** | `build/onyx.iso` (BIOS + UEFI), `build/onyx-usb.img`, optional KVM/UEFI boots, exception selftests, unit and real-QEMU integration tests |
 
 ### Debugger data flow
@@ -100,12 +113,15 @@ flowchart LR
 rsp/        RSP codec, transport, remote session
 registers   target.xml + xi:include parsing, g/G decode and writes
 target      memory/breakpoints/watchpoints, stop classification
-symbols     ELF .symtab function symbols
+symbols     ELF .symtab function and object symbols
 dwarf       bounded DWARF variable evaluation
+source      DWARF line-table source mapping
+unwind      frame-pointer and DWARF CFI stack unwinding
+errors      typed debugger error hierarchy
 disasm      Capstone disassembly
 cfg         single-function intraprocedural CFG
 controller  async state machine, writes, watchpoints
-ui/         Textual TUI (seven panels) + theme
+ui/         Textual TUI (panels) + theme
 ```
 
 ## Quick start
@@ -239,8 +255,11 @@ specifications live in [`DEVELOPMENT.md`](DEVELOPMENT.md).
 
 ```fish
 make test              # unit tests, no QEMU
+make test-property     # deterministic Hypothesis property tests (max_examples=200)
+make test-cov          # line+branch coverage gate (80% minimum, XML in build/)
+make fuzz              # extended Hypothesis fuzz run (max_examples=10000, nightly)
 make test-integration  # real-QEMU integration tests
-make selftest          # #UD and #GP exception handler selftests
+make selftest          # #UD/#GP exception and >2 MiB multi-PT kernel selftests
 make verify            # full clean-build and verification suite
 ```
 
@@ -278,8 +297,11 @@ flowchart TB
 - Hygiene fails if `build/`, `.venv/`, caches, logs or built Limine files are
   tracked by git, or if a BAREMETAL: ONYX QEMU process is still running.
 - CI (`.github/workflows/ci.yml`) runs `make verify` under TCG on Ubuntu with
-  Python 3.12 and uploads `build/logs`, `build/test-logs`, `build/kernel.elf`
-  and `build/kernel.map` on failure.
+  Python 3.12, then enforces `make test-property` and the 80% line+branch
+  coverage gate with `make test-cov`. It uploads `build/coverage.xml`, plus
+  `build/logs`, `build/test-logs`, `build/kernel.elf`, `build/kernel.map` and
+  `.hypothesis/examples` on failure. `.github/workflows/nightly-fuzz.yml` runs
+  the extended `make fuzz` suite on a schedule and uploads Hypothesis failures.
 
 ## Project layout
 
@@ -292,15 +314,17 @@ scripts/                  # ISO/USB, serial/debug wrappers, KVM/OVMF checks, ver
 debugger/                 # host Python package, unit tests, real-QEMU integration
 docs/recordings/          # VHS tapes for the recordings above
 docs/screenshots/         # real live-QEMU PNG/GIF captures used by this README
+docs/video/               # silent explainer video, script, prompt, render notes
+video/                    # Remotion source and real-footage assets for the video
 third_party/limine/       # pinned Limine v12.12.0 files + provenance/license
 .github/workflows/ci.yml  # CI: make verify under TCG on Ubuntu
 ```
 
 ## Scope and limits
 
-- Single vCPU, one address space and one init process; no scheduler/preemptive
-  multitasking, SMP, networking, writable filesystems, graphics mode or
-  interrupt-driven I/O.
+- Single vCPU, one init process; no scheduler/preemptive multitasking, SMP,
+  networking, graphics mode or interrupt-driven I/O. Writable ramfs and
+  per-process address spaces/fd tables are implemented for the single process.
 - Interrupts are enabled for the timer self-check and ring-3 `yield`, then
   disabled before the permanent workload loop so debugger tests stay
   deterministic. Exception handlers print diagnostics and halt; there is no
@@ -313,8 +337,9 @@ third_party/limine/       # pinned Limine v12.12.0 files + provenance/license
 - KVM, UEFI and the raw USB image are optional targets; physical-hardware boot
   has not been tested and `make usb` never writes a block device. KVM
   breakpoint/stepping behavior may differ from TCG.
-- DWARF support covers common location expressions and bounded reads; there is
-  no full stack unwinding/backtrace or jump-table recovery in the CFG.
+- DWARF support covers common location expressions, bounded reads, source
+  mapping and stack unwinding; jump-table recovery in the CFG remains
+  unavailable.
 
 ## Troubleshooting
 

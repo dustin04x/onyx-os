@@ -5,13 +5,11 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
-
 from baremetal_onyx.ui.app import OnyxApp
 from baremetal_onyx.view import (
     CfgBlockView,
     CfgEdgeView,
     CfgView,
-    ControllerProtocol,
     DebuggerState,
     DisasmLine,
     DisasmView,
@@ -247,6 +245,83 @@ async def test_memory_input_submits_address_and_escape_cancels() -> None:
         assert widget.display is False
         memory_calls = [call for call in controller.calls if call.startswith("memory:")]
         assert memory_calls == ["memory:8000"]
+
+
+@pytest.mark.asyncio
+async def test_pageup_pagedown_scroll_memory_view() -> None:
+    controller = FakeController()
+    controller.publish(
+        UiSnapshot(
+            state=DebuggerState.STOPPED,
+            status="stopped",
+            memory=MemoryView(0x1000, "RSP", data=bytes(range(16))),
+        )
+    )
+    app = OnyxApp(controller)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        await pilot.press("pagedown")
+        await pilot.pause()
+        assert "memory:0000000000001010" in controller.calls
+        controller.publish(
+            replace(
+                controller.snapshot,
+                memory=MemoryView(0x1010, "RSP", data=bytes(range(16))),
+            )
+        )
+        await pilot.pause()
+        await pilot.press("pageup")
+        await pilot.pause()
+        # One full view back from the scrolled base.
+        assert "memory:0000000000001000" in controller.calls
+        controller.publish(
+            replace(
+                controller.snapshot,
+                memory=MemoryView(0x1000, "RSP", data=bytes(range(16))),
+            )
+        )
+        await pilot.pause()
+        await pilot.press("pageup")
+        await pilot.pause()
+        assert "memory:0000000000000ff0" in controller.calls
+
+
+@pytest.mark.asyncio
+async def test_memory_scroll_clamps_at_zero() -> None:
+    controller = FakeController()
+    controller.publish(
+        UiSnapshot(
+            state=DebuggerState.STOPPED,
+            status="stopped",
+            memory=MemoryView(0x8, "RSP", data=bytes(range(16))),
+        )
+    )
+    app = OnyxApp(controller)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        await pilot.press("pageup")
+        await pilot.pause()
+        assert "memory:0000000000000000" in controller.calls
+
+
+@pytest.mark.asyncio
+async def test_memory_scroll_is_disabled_while_running() -> None:
+    controller = FakeController()
+    controller.publish(
+        UiSnapshot(
+            state=DebuggerState.RUNNING,
+            status="running",
+            stale=True,
+            memory=MemoryView(0x1000, "RSP", data=bytes(range(16))),
+        )
+    )
+    app = OnyxApp(controller)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        before = list(controller.calls)
+        await pilot.press("pageup")
+        await pilot.pause()
+        assert controller.calls == before
 
 
 @pytest.mark.asyncio
@@ -607,6 +682,46 @@ async def test_narrow_layout_panels_six_and_seven() -> None:
         await app.action_next_panel()
         assert app.active_panel == 2
         assert app.query_one("#cfg").display is True
+
+
+@pytest.mark.asyncio
+async def test_narrow_layout_shows_source_panel() -> None:
+    controller = FakeController()
+    controller.publish(navigable_snapshot())
+    app = OnyxApp(controller)
+    async with app.run_test(size=(60, 20)) as pilot:
+        await pilot.pause()
+        await pilot.press("9")
+        await pilot.pause()
+        assert app.active_panel == 9
+        assert app.query_one("#source").display is True
+        assert app.query_one("#disassembly").display is False
+        assert app.query_one("#watchpoints").display is False
+        await pilot.press("1")
+        await pilot.pause()
+        assert app.active_panel == 1
+        assert app.query_one("#disassembly").display is True
+        assert app.query_one("#source").display is False
+
+
+@pytest.mark.asyncio
+async def test_next_panel_cycles_through_source_and_wraps() -> None:
+    controller = FakeController()
+    controller.publish(navigable_snapshot())
+    app = OnyxApp(controller)
+    async with app.run_test(size=(60, 20)) as pilot:
+        await pilot.pause()
+        assert app.active_panel == 1
+        # Walk through panels 1..9 via tab, then wrap back to 1.
+        for _ in range(9):
+            await app.action_next_panel()
+            await pilot.pause()
+        assert app.active_panel == 1
+        # source (panel 9) must be reachable by the cycle.
+        app.active_panel = 9
+        app._apply_responsive_layout()
+        assert app.query_one("#source").display is True
+        assert app.query_one("#disassembly").display is False
 
 
 @pytest.mark.asyncio

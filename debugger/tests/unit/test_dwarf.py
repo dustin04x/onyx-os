@@ -10,9 +10,7 @@ from __future__ import annotations
 from io import BytesIO
 from pathlib import Path
 
-from elftools.elf.elffile import ELFFile
 import pytest
-
 from baremetal_onyx.dwarf import (
     CfaRow,
     CfiFunction,
@@ -26,7 +24,7 @@ from baremetal_onyx.dwarf import (
     evaluate_expression,
     format_value,
 )
-
+from elftools.elf.elffile import ELFFile
 
 FIXTURE_GLOBALS = {
     "g_point": "{x = 3, y = -4}",
@@ -195,7 +193,7 @@ async def test_dwarf_locals_use_lexical_scope_cfi_and_frame_base(
     async def combined_reader(address: int, length: int) -> bytes:
         if 0x6F00 <= address and address + length <= 0x7200:
             return bytes([0x20]) * length
-        return await elf_read(address, length)
+        return bytes(await elf_read(address, length))
 
     all_rows = await info.inspect_at(pc_inside, registers, combined_reader)
     assert any(row.name == "g_signed" and row.value == "-12345" for row in all_rows)

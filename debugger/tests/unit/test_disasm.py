@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 from baremetal_onyx.disasm import (
     BranchKind,
     build_disasm_view,
@@ -11,7 +10,6 @@ from baremetal_onyx.disasm import (
     overlay_original_bytes,
 )
 from baremetal_onyx.symbols import Symbol, SymbolTable
-
 
 # test_function (0x1000, 12 bytes):
 #   0x1000: 85 ff          test edi, edi

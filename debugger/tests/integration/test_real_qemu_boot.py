@@ -5,10 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-
 from baremetal_onyx.symbols import SymbolTable
 from tests.integration.qemu_harness import QemuHarness
-
 
 pytestmark = pytest.mark.integration
 
@@ -35,6 +33,19 @@ def test_real_iso_boots_and_reports_success(booted_target) -> None:
     assert "workload started" in serial
 
 
+def test_cooperative_scheduler_runs_init_and_shell(booted_target) -> None:
+    serial = booted_target.serial_text()
+    assert "ring3: init spawning /shell.elf" in serial
+    assert "spawned /shell.elf" in serial
+    assert "shell: ready" in serial
+    assert "shell: /hello.txt:" in serial
+    assert "shell: exiting" in serial
+    assert "process 2 exited with status 0" in serial
+    assert "ring3: init: shell exited with status 0" in serial
+    assert "process 1 exited with status 42" in serial
+    assert "ring3: init complete, status=42" in serial
+
+
 def test_elf_symbols_describe_the_running_kernel(booted_target) -> None:
     assert KERNEL_ELF.is_file(), f"kernel ELF not found: {KERNEL_ELF}"
 
@@ -48,6 +59,18 @@ def test_elf_symbols_describe_the_running_kernel(booted_target) -> None:
         exact = symbols.exact(symbol.address)
         assert exact is not None
         assert exact.name == name
+
+
+def test_syscall_extensions_exercise_stat_mkdir_unlink_rmdir_getdents(booted_target) -> None:
+    serial = booted_target.serial_text()
+    for marker in (
+        "syscall: stat OK",
+        "syscall: mkdir OK",
+        "syscall: unlink OK",
+        "syscall: rmdir OK",
+        "syscall: getdents OK",
+    ):
+        assert marker in serial, f"missing serial marker: {marker}"
 
 
 def test_workload_functions_are_distinct_and_contain_calls(booted_target) -> None:

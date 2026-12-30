@@ -63,9 +63,10 @@ From a clean checkout, the user can:
 ### Explicitly out of scope
 
 SMP, preemptive scheduling, multitasking beyond the single init process, interrupt-driven
-I/O, networking, writable disks/filesystems, graphics mode, physical-hardware
-validation, full stack unwinding, jump-table recovery and decompilation. The debugger
-does not fabricate data for unsupported DWARF expressions or unreadable target state.
+I/O, networking, graphics mode, physical-hardware validation, jump-table recovery and
+decompilation. Writable ramfs, per-process address spaces/fd tables, DWARF source
+mapping and stack unwinding are implemented. The debugger does not fabricate data for
+unsupported DWARF expressions or unreadable target state.
 
 ### Engineering rules
 
@@ -136,11 +137,13 @@ requirement. Shell examples in documentation must work in Fish; scripts are POSI
     records the Limine version and checksums.
 11. **Phase 0 — paging and physical allocation.** `paging_init()` builds a 4-level
     page table from the Limine memory map and HHDM, maps the higher-half kernel image
-    with 4 KiB pages, maps the HHDM with 2 MiB huge pages (up to the 1 GiB single-PD
-    limit), allocates a 4-page kernel stack, then switches CR3/stack in assembly.
+    with 4 KiB pages across one PT per 2 MiB window (so images larger than 2 MiB
+    span multiple PTs within the 1 GiB PD window), maps the HHDM with 2 MiB huge
+    pages (up to the 1 GiB single-PD limit), allocates a 4-page kernel stack after
+    the image, then switches CR3/stack in assembly.
     `page_alloc()`/`page_free()` use a bump allocator over usable Limine memory with a
     free list for recycling; page tables are modified through the HHDM window. The
-    single kernel page table is shared with ring 3 (no per-process address spaces).
+    Per-process address spaces and fd tables are now implemented.
 12. **Phase 1 — PIC, PIT and syscall gate.** The 8259 PIC is remapped to vectors
     32–47, PIT channel 0 runs at 100 Hz, the IDT has DPL0 gates for exceptions 0–31
     and IRQs 32–47, DPL3 `int 0x80` at vector 128 and IST1 for `#DF`. `pic_init()`
@@ -195,13 +198,16 @@ clearly identified without changing the user's global Git configuration.
 ```text
 Makefile                  # POSIX sh recipes; venv, iso, usb, run-serial[-kvm|-uefi],
                           # run-debug[-kvm], debugger, debug[-kvm], selftest,
-                          # test, test-integration, verify, clean
+                          # test, test-property, fuzz, test-cov, test-integration,
+                          # verify, clean
 README.md                 # exact build/run instructions, keys, limitations
 DEVELOPMENT.md            # this plan, living status, decisions, verification log
 requirements.txt          # runtime: textual, capstone, pyelftools (pinned)
-requirements-dev.txt      # -r requirements.txt + pytest + pytest-asyncio (pinned)
+requirements-dev.txt      # -r requirements.txt + pytest, pytest-asyncio, pytest-cov,
+                          # hypothesis, ruff, mypy (pinned)
 pytest.ini                # pythonpath=debugger, testpaths=debugger/tests
-.github/workflows/ci.yml  # Ubuntu/Python 3.12 TCG make verify CI
+.github/workflows/ci.yml  # Ubuntu/Python 3.12 TCG verify + property/coverage CI
+.github/workflows/nightly-fuzz.yml # scheduled Hypothesis max_examples=10000
 scripts/                  # POSIX sh helpers: make_iso/make_usb, verify_limine,
                           # run_serial/run_debug/run_qemu_debug, check_kvm,
                           # qemu_accel, find_ovmf, verify
@@ -255,6 +261,7 @@ debugger/
       theme.tcss          # black compact theme and colors
   tests/
     unit/                 # pytest, no QEMU; conftest.py real DWARF fixture helpers
+    property/             # deterministic Hypothesis property/fuzz tests
     integration/          # pytest with real QEMU; qemu_harness.py
 ```
 
@@ -338,8 +345,11 @@ debugger/
   exported; disassembly is checked to confirm real branches remain after optimization.
 - Exception self-test: separate kernel/ISO outputs built with `ONYX_SELFTEST_UD`
   (`ud2`, no hardware error code) and `ONYX_SELFTEST_GP` (load an invalid data
-  segment selector, hardware error code); `make run-selftest` builds/runs both with
-  serial markers checked and a timeout. Normal images contain no deliberate traps.
+  segment selector, hardware error code); `make selftest` (alias
+  `make run-selftest`) builds/runs both with serial markers checked and a timeout.
+  It also builds `ONYX_SELFTEST_BIG_KERNEL`, which pads `.bss` past 2 MiB so the
+  multi-PT kernel mapping and W^X remap paths boot under QEMU to `workload started`.
+  Normal images contain no deliberate traps and no padding.
 
 **Acceptance**
 
@@ -625,9 +635,22 @@ recorded in §4A and §5.*
   controller. These fakes are test-only; production entry points never select a demo or
   fake backend.
 
-Coverage target: 80% for pure Python modules (protocol, registers, symbols, dwarf,
-disasm, cfg, format, controller state logic). UI glue and QEMU-dependent adapters are
-exercised by Pilot and live integration tests rather than chased for line coverage.
+### Property/fuzz tests (`make test-property`, `make fuzz`)
+
+- Hypothesis targets RSP packet encoding/decoding and stop replies, target.xml
+  includes/DTD/entity handling, DWARF expression evaluation, and ELF header
+  validation via `SymbolTable.from_elf`.
+- `conftest.py` registers a deterministic profile (`max_examples=200`,
+  `derandomize=True`, fixed seed derived from the `0xBAREMETAL` literal) for
+  CI-blocking `make test-property`. `make fuzz` uses `max_examples=10000` and
+  runs on the nightly schedule; failing examples are stored in
+  `.hypothesis/examples/` and uploaded by CI.
+
+Coverage target: 80% line+branch for `debugger/baremetal_onyx/` via
+`make test-cov` (`--cov-branch`, XML at `build/coverage.xml`). Measured baseline
+is 86.25%, so no staged milestone reduction was needed. UI glue and
+QEMU-dependent adapters are exercised by Pilot and live integration tests rather
+than chased for line coverage.
 
 ### Integration tests (`make test-integration`, real QEMU only)
 
@@ -701,3 +724,4 @@ target. The boot/selftest checks use real QEMU and the real serial log.
 | Phase 6 KVM/UEFI/USB | Complete | Optional validated KVM, OVMF UEFI boot, raw hybrid USB image and new scripts/targets implemented; `make run-serial-kvm` and `make run-serial-uefi` passed on this host, `make usb` produces validated `build/onyx-usb.img`; physical-hardware boot not tested. |
 | Phase 7 CI/verification hardening | Complete | `.github/workflows/ci.yml` runs `make verify` on Ubuntu/Python 3.12 under TCG; `scripts/verify.sh` checks syntax/targets/boot markers/USB/optional KVM+UEFI/selftests/tests/hygiene/lingering QEMU; build-script unit tests expanded. |
 | Phase 8 docs/final verification | Complete | README/DEVELOPMENT updated for implemented Phases 0–8 and live 7-panel QEMU screenshot refreshed. Combined `make verify` PASS: TCG serial boot markers, validated USB image, KVM smoke, UEFI smoke, `#UD`/`#GP` selftests, 263 unit tests, 11 real-QEMU integration tests, tracked-file hygiene, no lingering QEMU. Work committed with repo-local identity. |
+| WS2 debugger backend PR1–9 | Complete | Typed errors/resilience, view models, frame-pointer and DWARF CFI unwinding, source/DWARF line mapping, object/global symbols, CFG enhancements, protocol/target additions, and compatibility tests; DEVELOPMENT.md updated. |

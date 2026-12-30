@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+import xml.etree.ElementTree as ET
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Callable
-import xml.etree.ElementTree as ET
 from xml.parsers import expat
 
 from .rsp import RSPError, decode_hex
@@ -177,9 +176,13 @@ def _reject_dtd(raw: bytes | str, source: str = "target.xml") -> None:
             "target XML contains forbidden ENTITY declaration or reference"
         )
 
+    def forbid_external(*_args: object) -> int:
+        forbid(*_args)
+        return 0
+
     parser.EntityDeclHandler = forbid
     parser.UnparsedEntityDeclHandler = forbid
-    parser.ExternalEntityRefHandler = forbid
+    parser.ExternalEntityRefHandler = forbid_external
     try:
         parser.Parse(data, True)
     except RegisterError:
@@ -228,7 +231,7 @@ def parse_target_xml(
         raise ValueError(
             "XML limits must be positive (max_depth may be zero)"
         )
-    if not isinstance(xml, (bytes, str)):
+    if not isinstance(xml, bytes | str):
         raise RegisterError(
             "invalid target XML input: expected bytes or str, "
             f"got {type(xml).__name__}"

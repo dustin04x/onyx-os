@@ -18,4 +18,8 @@ struct idtr {
 void cpu_load_gdt(const struct gdtr *desc);
 void cpu_load_idt(const struct idtr *desc);
 
+void cpu_detect_smep_smap(void);
+void cpu_enable_smep_smap(void);
+void cpu_init_canary(void);
+
 #endif

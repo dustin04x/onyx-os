@@ -40,6 +40,14 @@ void serial_putc(char c)
     outb(COM1_PORT, (uint8_t)c);
 }
 
+int serial_getc(void)
+{
+    /* Block until a byte is available (LSR bit 0 = data ready). */
+    while ((inb(COM1_PORT + 5) & 0x01) == 0) {
+    }
+    return (int)inb(COM1_PORT);
+}
+
 void serial_write(const char *s)
 {
     if (!s)

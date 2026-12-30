@@ -40,7 +40,7 @@ Screen {
     color: #ffffff;
 }
 
-#disassembly, #cfg, #registers, #symbols, #memory, #variables, #watchpoints {
+#disassembly, #cfg, #registers, #symbols, #memory, #variables, #watchpoints, #callstack, #source {
     border: solid #303030;
     padding: 0 1;
 }
@@ -49,12 +49,14 @@ Screen {
     height: 1fr;
 }
 
-#cfg { height: 24%; }
-#registers { height: 15%; }
-#variables { height: 16%; }
-#watchpoints { height: 10%; }
-#symbols { height: 15%; }
-#memory { height: 15%; }
+#cfg { height: 22%; }
+#registers { height: 14%; }
+#variables { height: 15%; }
+#watchpoints { height: 9%; }
+#symbols { height: 14%; }
+#memory { height: 14%; }
+#callstack { height: 12%; }
+#source { height: 1fr; }
 
 #wide-layout.narrow #side-column {
     height: 1fr;
@@ -65,7 +67,9 @@ Screen {
 #wide-layout.narrow #variables,
 #wide-layout.narrow #watchpoints,
 #wide-layout.narrow #symbols,
-#wide-layout.narrow #memory {
+#wide-layout.narrow #memory,
+#wide-layout.narrow #callstack,
+#wide-layout.narrow #source {
     height: 1fr;
 }
 

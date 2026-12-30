@@ -1,0 +1,33 @@
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["third_party", "build", ".venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+warn_return_any = true
+warn_unused_configs = true
+ignore_missing_imports = true
+exclude = ["third_party", "build", ".venv"]
+
+[tool.pytest.ini_options]
+pythonpath = ["debugger"]
+testpaths = ["debugger/tests"]
+markers = [
+    "integration: requires a built ISO and a real QEMU process",
+    "property: deterministic Hypothesis property tests (max_examples=200)",
+    "fuzz: extended Hypothesis fuzz run (max_examples=10000, nightly only)",
+]
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.coverage.run]
+branch = true
+source = ["debugger/baremetal_onyx"]
+omit = ["*/tests/*"]
+[tool.coverage.report]
+fail_under = 80
+show_missing = true

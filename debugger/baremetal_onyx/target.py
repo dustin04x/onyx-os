@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
-import re
 
+from .errors import UnsupportedError
 from .registers import (
     RegisterError,
     RegisterLayout,
@@ -18,7 +19,16 @@ from .registers import (
     fetch_register_layout,
 )
 from .remote import RemoteError, RemoteSession
-from .rsp import RSPError, StopReply, decode_hex, encode_hex, parse_stop_reply
+from .rsp import (
+    RSPError,
+    StopReason,
+    StopReasonKind,
+    StopReply,
+    classify_stop_reply,
+    decode_hex,
+    encode_hex,
+    parse_stop_reply,
+)
 
 
 class TargetError(RuntimeError):
@@ -51,6 +61,36 @@ _STOP_WATCHPOINT_FIELDS = (
     ("rwatch", "rwatchpoint"),
     ("awatch", "awatchpoint"),
 )
+
+
+def _coalesce_ranges(
+    ranges: list[tuple[int, int]], capacity: int
+) -> list[tuple[int, int]]:
+    """Coalesce validated ranges into chunks bounded by ``capacity`` bytes.
+
+    Overlapping or adjacent ranges merge into one chunk; a disjoint range is
+    absorbed into the current chunk when the combined span fits ``capacity``,
+    so several nearby ranges can be read with a single ``m`` packet.
+    """
+    if not ranges:
+        return []
+    ordered = sorted(ranges, key=lambda item: (item[0], item[1]))
+    chunks: list[list[int]] = []
+    for address, length in ordered:
+        end = address + length
+        if not chunks:
+            chunks.append([address, end])
+            continue
+        chunk = chunks[-1]
+        chunk_start, chunk_end = chunk[0], chunk[1]
+        if address <= chunk_end:
+            if end > chunk_end:
+                chunk[1] = end
+        elif end - chunk_start <= capacity:
+            chunk[1] = end
+        else:
+            chunks.append([address, end])
+    return [(start, end) for start, end in chunks]
 
 
 def normalize_watchpoint_kind(kind: str) -> str:
@@ -106,7 +146,7 @@ class Target:
         port: int = 1234,
         *,
         timeout: float = 3.0,
-    ) -> "Target":
+    ) -> Target:
         """Connect and negotiate initial stop, QEMU features, XML and registers."""
         remote = await RemoteSession.connect(host, port, timeout=timeout)
         target = cls(remote)
@@ -170,6 +210,13 @@ class Target:
     def watchpoints(self) -> tuple[Watchpoint, ...]:
         """Active hardware watchpoints in registration order."""
         return tuple(self._watchpoints.values())
+
+    @property
+    def stop_reason(self) -> StopReason | None:
+        """Structured classification of the most recent stop, if one was recorded."""
+        if self.stop_reply is None:
+            return None
+        return classify_stop_reply(self.stop_reply)
 
     def _require_connected(self) -> None:
         if self.state is TargetState.DETACHED:
@@ -238,6 +285,47 @@ class Target:
             remaining -= count
         return bytes(output)
 
+    def _packet_data_capacity(self) -> int:
+        """Data bytes that fit in one ``m`` packet, conservatively bounded."""
+        return max(8, (self.packet_size - 32) // 2)
+
+    async def read_memory_batched(self, ranges: Sequence[tuple[int, int]]) -> dict[int, bytes]:
+        """Read several disjoint target ranges in the fewest ``m`` packets.
+
+        Validated ranges are coalesced: overlapping or adjacent ranges merge,
+        and a disjoint range is absorbed into the current packet when the
+        combined span fits the packet data cap. Each coalesced chunk is read
+        with a single ``m`` request (further chunked by :meth:`read_memory`
+        only when a single range exceeds the cap). Per-chunk failures
+        propagate; nothing is zero-filled and partial results are not returned.
+
+        Returns a mapping from each requested start address to the bytes read
+        for that range.
+        """
+        self._require_stopped()
+        if isinstance(ranges, str | bytes) or not isinstance(ranges, Sequence):
+            raise ValueError("ranges must be a sequence of (address, length) pairs")
+        validated: list[tuple[int, int]] = []
+        for address, length in ranges:
+            if not isinstance(address, int) or isinstance(address, bool) or address < 0:
+                raise ValueError("batched read address must be a non-negative integer")
+            if not isinstance(length, int) or isinstance(length, bool) or length <= 0:
+                raise ValueError("batched read length must be a positive integer")
+            if address + length > 1 << 64:
+                raise ValueError("batched memory range exceeds the 64-bit address space")
+            validated.append((address, length))
+        if not validated:
+            return {}
+        capacity = self._packet_data_capacity()
+        result: dict[int, bytes] = {}
+        for chunk_start, chunk_end in _coalesce_ranges(validated, capacity):
+            data = await self.read_memory(chunk_start, chunk_end - chunk_start)
+            for address, length in validated:
+                if chunk_start <= address and address + length <= chunk_end:
+                    offset = address - chunk_start
+                    result[address] = data[offset : offset + length]
+        return result
+
     async def write_memory(self, address: int, data: bytes) -> None:
         """Write exact target bytes in bounded ``M`` packets.
 
@@ -248,7 +336,7 @@ class Target:
         self._require_stopped()
         if not isinstance(address, int) or isinstance(address, bool) or address < 0:
             raise ValueError("address must be a non-negative integer")
-        if not isinstance(data, (bytes, bytearray, memoryview)):
+        if not isinstance(data, bytes | bytearray | memoryview):
             raise ValueError("memory data must be bytes-like")
         payload = bytes(data)
         if not payload:
@@ -428,10 +516,14 @@ class Target:
             self.state = TargetState.EXITED
             return reply
         self.state = TargetState.STOPPED
-        for field, reason in _STOP_WATCHPOINT_FIELDS:
-            if field in reply.fields:
-                return replace(reply, reason=reason)
-        if reply.signal == 2:
+        structured = classify_stop_reply(reply)
+        if structured.kind in (
+            StopReasonKind.WATCHPOINT,
+            StopReasonKind.RWATCHPOINT,
+            StopReasonKind.AWATCHPOINT,
+        ):
+            return replace(reply, reason=structured.kind.value)
+        if structured.kind is StopReasonKind.PAUSED:
             return replace(reply, reason="paused")
         reported_swbreak = "swbreak" in reply.fields
         rip = self.registers.get("rip") if self.registers is not None else None
@@ -499,11 +591,31 @@ class Target:
             return await self._skip_breakpoint(rip)
         return await self._wait_for_stop(b"s")
 
+    async def threads(self) -> list[str]:
+        """Query target thread IDs.
+
+        Unsupported: ONYX is single-threaded, so thread queries are a stub.
+        """
+        self._require_connected()
+        raise UnsupportedError(
+            "thread queries are unsupported on this single-threaded target"
+        )
+
+    async def process_info(self) -> dict[str, str]:
+        """Query target process information.
+
+        Unsupported: ONYX is single-threaded, so process queries are a stub.
+        """
+        self._require_connected()
+        raise UnsupportedError(
+            "process queries are unsupported on this single-threaded target"
+        )
+
     async def _wait_for_run_done(self) -> bool:
         """Wait for the active resume request, bounded by the session timeout."""
         try:
             await asyncio.wait_for(self._run_done.wait(), timeout=self.remote.timeout)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return False
         return True
 

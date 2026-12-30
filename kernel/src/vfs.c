@@ -3,32 +3,81 @@
 #include "bootinfo.h"
 #include "limine.h"
 #include "mem.h"
+#include "paging.h"
 #include "serial.h"
 
 #define VFS_MAX_FILES 32
-#define VFS_PATH_MAX 128
+#define ENAMETOOLONG 36
+#define EINVAL 22
+#define ENOENT 2
+#define EEXIST 17
+#define ENOTDIR 20
+#define EISDIR 21
+#define ENOSPC 28
 
 static struct vfs_file g_files[VFS_MAX_FILES];
 static uint64_t g_file_count;
 
-/* Normalize "boot():/foo", "/foo" or "foo" to "/foo". */
-static void normalize_path(const char *src, char *dst, size_t cap)
+/* Copy a NUL-terminated string, returning the number of bytes copied
+ * (not including the NUL). */
+static size_t vfs_strlen(const char *s)
+{
+    size_t n = 0;
+    while (s[n])
+        n++;
+    return n;
+}
+
+/* Normalize "boot():/foo", "/foo" or "foo" to "/foo".
+ * Returns 0 on success, -ENAMETOOLONG if the result does not fit in cap. */
+static int normalize_path(const char *src, char *dst, size_t cap)
 {
     if (!src)
         src = "";
     const char *start = src;
-    for (const char *p = src; *p; p++) {
-        if (*p == ':')
-            start = p + 1;
+    const char *prefix = "boot():";
+    int is_prefix = 1;
+    for (int i = 0; prefix[i]; i++) {
+        if (src[i] != prefix[i]) {
+            is_prefix = 0;
+            break;
+        }
     }
+    if (is_prefix)
+        start = src + 7;
     while (*start == '/')
         start++;
+
+    /* Validate path components: reject empty, '.' and '..' segments, as well
+     * as trailing slashes (which would otherwise create an empty segment). */
+    for (const char *p = start; *p; ) {
+        const char *seg = p;
+        while (*p && *p != '/')
+            p++;
+        size_t seglen = (size_t)(p - seg);
+        if (seglen == 0 || (seglen == 1 && seg[0] == '.') ||
+            (seglen == 2 && seg[0] == '.' && seg[1] == '.'))
+            return -EINVAL;
+        if (*p == '/') {
+            p++;
+            if (*p == '\0')
+                return -EINVAL;
+        }
+    }
+
+    size_t len = 0;
+    for (const char *p = start; *p; p++)
+        len++;
+
+    if (cap == 0 || len + 2 > cap)
+        return -ENAMETOOLONG;
+
     size_t i = 0;
-    if (cap > 1)
-        dst[i++] = '/';
-    while (*start && i + 1 < cap)
-        dst[i++] = *start++;
+    dst[i++] = '/';
+    for (const char *q = start; *q; q++)
+        dst[i++] = *q;
     dst[i] = '\0';
+    return 0;
 }
 
 void vfs_init(const struct bootinfo *info)
@@ -43,7 +92,10 @@ void vfs_init(const struct bootinfo *info)
             continue;
         struct vfs_file *f = &g_files[g_file_count];
         memset(f, 0, sizeof(*f));
-        normalize_path(mod->path, f->path, sizeof(f->path));
+        if (normalize_path(mod->path, f->path, sizeof(f->path)) != 0) {
+            f->path[0] = '\0';
+            continue;
+        }
         f->data = mod->address;
         f->size = mod->size;
         g_file_count++;
@@ -76,7 +128,8 @@ const struct vfs_file *vfs_find(const char *path)
     if (!path)
         return 0;
     char norm[VFS_PATH_MAX];
-    normalize_path(path, norm, sizeof(norm));
+    if (normalize_path(path, norm, sizeof(norm)) != 0)
+        return 0;
     for (uint64_t i = 0; i < g_file_count; i++) {
         if (path_equal(norm, g_files[i].path))
             return &g_files[i];
@@ -96,4 +149,267 @@ void vfs_print_listing(void)
         serial_write_dec(g_files[i].size);
         serial_write(" bytes)\n");
     }
+}
+
+/* ---- Ramfs (writable in-memory files) ---- */
+
+#define RAMFS_MAX_FILES 64
+
+struct ramfs_file {
+    char path[VFS_PATH_MAX];
+    uint8_t *data;   /* HHDM pointer to backing page(s), NULL for directories */
+    uint64_t size;
+    uint64_t cap;    /* allocated capacity in bytes */
+    int used;
+    int is_dir;      /* 1 for directories, 0 for regular files */
+};
+
+static struct ramfs_file g_ramfs[RAMFS_MAX_FILES];
+
+static struct ramfs_file *ramfs_find_node(const char *path)
+{
+    char norm[VFS_PATH_MAX];
+    if (normalize_path(path, norm, sizeof(norm)) != 0)
+        return 0;
+    for (int i = 0; i < RAMFS_MAX_FILES; i++) {
+        if (g_ramfs[i].used && path_equal(norm, g_ramfs[i].path))
+            return &g_ramfs[i];
+    }
+    return 0;
+}
+
+int ramfs_create(const char *path)
+{
+    char norm[VFS_PATH_MAX];
+    if (normalize_path(path, norm, sizeof(norm)) != 0)
+        return -EINVAL;
+
+    if (ramfs_find_node(norm))
+        return 0; /* already exists */
+    /* The namespace must have room for the new entry before any backing page
+     * or ramfs slot is committed. */
+    if (g_file_count >= VFS_MAX_FILES)
+        return -ENOSPC;
+
+    for (int i = 0; i < RAMFS_MAX_FILES; i++) {
+        if (!g_ramfs[i].used) {
+            uint64_t pa = page_alloc();
+            if (!pa)
+                return -12; /* ENOMEM */
+            memset(&g_ramfs[i], 0, sizeof(g_ramfs[i]));
+            /* copy norm */
+            int j = 0;
+            while (norm[j]) { g_ramfs[i].path[j] = norm[j]; j++; }
+            g_ramfs[i].path[j] = '\0';
+            g_ramfs[i].data = (uint8_t *)(pa + paging_hhdm_offset());
+            g_ramfs[i].cap = PAGE_SIZE_4K;
+            g_ramfs[i].size = 0;
+            g_ramfs[i].used = 1;
+            g_ramfs[i].is_dir = 0;
+            /* Expose the new file in the VFS namespace so it can be opened
+             * and looked up like any module-backed file. */
+            struct vfs_file *f = &g_files[g_file_count];
+            memset(f, 0, sizeof(*f));
+            int k = 0;
+            while (norm[k]) { f->path[k] = norm[k]; k++; }
+            f->path[k] = '\0';
+            f->data = g_ramfs[i].data;
+            f->size = 0;
+            g_file_count++;
+            return 0;
+        }
+    }
+    return -ENOSPC;
+}
+
+int ramfs_write(const char *path, const void *data, uint64_t len, uint64_t offset)
+{
+    char norm[VFS_PATH_MAX];
+    if (normalize_path(path, norm, sizeof(norm)) != 0)
+        return -EINVAL;
+    struct ramfs_file *f = ramfs_find_node(norm);
+    if (!f)
+        return -2; /* ENOENT */
+    if (f->is_dir)
+        return -EISDIR;
+    if (!data && len)
+        return -22; /* EINVAL */
+    if (offset > f->cap || len > f->cap - offset)
+        return -28; /* ENOSPC (no growth in minimal impl) */
+    memcpy(f->data + offset, data, len);
+    if (offset + len > f->size)
+        f->size = offset + len;
+    /* Keep the VFS namespace entry size in sync with the ramfs node. */
+    for (uint64_t i = 0; i < g_file_count; i++) {
+        if (path_equal(norm, g_files[i].path))
+            g_files[i].size = f->size;
+    }
+    return 0;
+}
+
+int ramfs_read(const char *path, void *buf, uint64_t len, uint64_t offset, uint64_t *out_n)
+{
+    struct ramfs_file *f = ramfs_find_node(path);
+    if (!f)
+        return -2; /* ENOENT */
+    if (!buf)
+        return -22; /* EINVAL */
+    if (f->is_dir)
+        return -EISDIR;
+    uint64_t avail = 0;
+    if (offset < f->size)
+        avail = f->size - offset;
+    if (len > avail)
+        len = avail;
+    if (len > 0)
+        memcpy(buf, f->data + offset, len);
+    if (out_n)
+        *out_n = len;
+    return 0;
+}
+
+static void vfs_drop_entry(const char *norm)
+{
+    for (uint64_t i = 0; i < g_file_count; i++) {
+        if (path_equal(norm, g_files[i].path)) {
+            g_files[i].path[0] = '\0';
+            g_files[i].data = 0;
+            g_files[i].size = 0;
+            return;
+        }
+    }
+}
+
+int ramfs_mkdir(const char *path)
+{
+    char norm[VFS_PATH_MAX];
+    if (normalize_path(path, norm, sizeof(norm)) != 0)
+        return -ENAMETOOLONG;
+    if (ramfs_find_node(norm))
+        return -EEXIST;
+    if (g_file_count >= VFS_MAX_FILES)
+        return -ENOSPC;
+
+    for (int i = 0; i < RAMFS_MAX_FILES; i++) {
+        if (!g_ramfs[i].used) {
+            memset(&g_ramfs[i], 0, sizeof(g_ramfs[i]));
+            int j = 0;
+            while (norm[j]) { g_ramfs[i].path[j] = norm[j]; j++; }
+            g_ramfs[i].path[j] = '\0';
+            g_ramfs[i].data = 0;
+            g_ramfs[i].cap = 0;
+            g_ramfs[i].size = 0;
+            g_ramfs[i].used = 1;
+            g_ramfs[i].is_dir = 1;
+            /* Directories are namespace entries with no backing page. */
+            struct vfs_file *f = &g_files[g_file_count];
+            memset(f, 0, sizeof(*f));
+            int k = 0;
+            while (norm[k]) { f->path[k] = norm[k]; k++; }
+            f->path[k] = '\0';
+            f->data = 0;
+            f->size = 0;
+            g_file_count++;
+            return 0;
+        }
+    }
+    return -ENOSPC;
+}
+
+int ramfs_unlink(const char *path)
+{
+    char norm[VFS_PATH_MAX];
+    if (normalize_path(path, norm, sizeof(norm)) != 0)
+        return -EINVAL;
+    struct ramfs_file *f = ramfs_find_node(norm);
+    if (!f)
+        return -2; /* ENOENT */
+    if (f->is_dir)
+        return -EISDIR;
+    if (f->data) {
+        uint64_t pa = (uint64_t)f->data - paging_hhdm_offset();
+        page_free(pa);
+    }
+    f->used = 0;
+    vfs_drop_entry(norm);
+    return 0;
+}
+
+int ramfs_rmdir(const char *path)
+{
+    char norm[VFS_PATH_MAX];
+    if (normalize_path(path, norm, sizeof(norm)) != 0)
+        return -EINVAL;
+    struct ramfs_file *f = ramfs_find_node(norm);
+    if (!f)
+        return -2; /* ENOENT */
+    if (!f->is_dir)
+        return -ENOTDIR;
+    /* Flat namespace: directories have no children, so they are always
+     * removable. */
+    f->used = 0;
+    vfs_drop_entry(norm);
+    return 0;
+}
+
+int ramfs_truncate(const char *path)
+{
+    char norm[VFS_PATH_MAX];
+    if (normalize_path(path, norm, sizeof(norm)) != 0)
+        return -EINVAL;
+    struct ramfs_file *f = ramfs_find_node(norm);
+    if (!f)
+        return -ENOENT;
+    f->size = 0;
+    for (uint64_t i = 0; i < g_file_count; i++) {
+        if (path_equal(norm, g_files[i].path))
+            g_files[i].size = 0;
+    }
+    return 0;
+}
+
+int ramfs_getdents(char *buf, uint64_t len)
+{
+    if (!buf || len == 0)
+        return -EINVAL;
+    uint64_t written = 0;
+    for (int i = 0; i < RAMFS_MAX_FILES; i++) {
+        if (!g_ramfs[i].used)
+            continue;
+        const char *name = g_ramfs[i].path;
+        size_t namelen = vfs_strlen(name);
+        if (written + namelen + 1 > len)
+            break;
+        memcpy(buf + written, name, namelen);
+        buf[written + namelen] = '\0';
+        written += namelen + 1;
+    }
+    return (int)written;
+}
+
+/* Stat a path in either the module-backed or ramfs namespace. */
+int vfs_stat(const char *path, struct onyx_stat *st)
+{
+    char norm[VFS_PATH_MAX];
+    if (normalize_path(path, norm, sizeof(norm)) != 0)
+        return -ENAMETOOLONG;
+    /* The writable ramfs layer overlays the read-only module namespace, so
+     * consult it first: directories (and any ramfs shadow) report their
+     * real type and size. */
+    struct ramfs_file *f = ramfs_find_node(norm);
+    if (f) {
+        st->size = f->size;
+        st->type = f->is_dir ? ONYX_STAT_DIR : ONYX_STAT_FILE;
+        st->flags = 0;
+        return 0;
+    }
+    for (uint64_t i = 0; i < g_file_count; i++) {
+        if (path_equal(norm, g_files[i].path)) {
+            st->size = g_files[i].size;
+            st->type = ONYX_STAT_FILE;
+            st->flags = 0;
+            return 0;
+        }
+    }
+    return -ENOENT;
 }

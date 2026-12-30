@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-
 from baremetal_onyx.symbols import (
     Symbol,
     SymbolRef,
@@ -393,3 +392,15 @@ def test_elf_without_symtab_raises_clear_error(elf_files: ElfFixtures) -> None:
     message = str(excinfo.value)
     assert "no .symtab section" in message
     assert str(elf_files.stripped) in message
+
+
+def test_object_symbols_parsed_from_kernel_elf() -> None:
+
+    from baremetal_onyx.symbols import SymbolTable
+
+    table = SymbolTable.from_elf("build/kernel.elf")
+    names = {s.name for s in table.object_symbols}
+    assert "tss" in names
+    tss = next(s for s in table.object_symbols if s.name == "tss")
+    assert tss.address == 0xFFFFFFFF80015030
+    assert tss.size == 104

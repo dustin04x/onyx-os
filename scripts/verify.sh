@@ -108,7 +108,13 @@ require_markers build/logs/serial.log \
     "timer IRQ ok" \
     "VFS files:" \
     "ring3: init complete, status=42" \
-    "workload started"
+    "workload started" \
+    "syscall: stat OK" \
+    "syscall: mkdir OK" \
+    "syscall: unlink OK" \
+    "syscall: rmdir OK" \
+    "syscall: getdents OK" \
+    "klog: ring ready"
 
 step "raw USB/disk image (make usb)"
 make usb
@@ -125,7 +131,13 @@ if sh scripts/check_kvm.sh >/dev/null 2>&1; then
         "timer IRQ ok" \
         "VFS files:" \
         "ring3: init complete, status=42" \
-        "workload started"
+        "workload started" \
+        "syscall: stat OK" \
+        "syscall: mkdir OK" \
+        "syscall: unlink OK" \
+        "syscall: rmdir OK" \
+        "syscall: getdents OK" \
+        "klog: ring ready"
     KVM_RESULT="OK (make run-serial-kvm)"
 else
     kvm_reason=$(sh scripts/check_kvm.sh 2>&1 || true)
@@ -145,7 +157,13 @@ if [ -n "${ONYX_OVMF_FIRMWARE:-}" ] || [ -n "${ONYX_OVMF_CODE:-}" ] || [ -n "${O
         "timer IRQ ok" \
         "VFS files:" \
         "ring3: init complete, status=42" \
-        "workload started"
+        "workload started" \
+        "syscall: stat OK" \
+        "syscall: mkdir OK" \
+        "syscall: unlink OK" \
+        "syscall: rmdir OK" \
+        "syscall: getdents OK" \
+        "klog: ring ready"
     UEFI_RESULT="OK (make run-serial-uefi)"
 elif firmware=$(sh scripts/find_ovmf.sh 2>/dev/null); then
     step "UEFI serial boot check (make run-serial-uefi)"
@@ -157,7 +175,13 @@ elif firmware=$(sh scripts/find_ovmf.sh 2>/dev/null); then
         "timer IRQ ok" \
         "VFS files:" \
         "ring3: init complete, status=42" \
-        "workload started"
+        "workload started" \
+        "syscall: stat OK" \
+        "syscall: mkdir OK" \
+        "syscall: unlink OK" \
+        "syscall: rmdir OK" \
+        "syscall: getdents OK" \
+        "klog: ring ready"
     UEFI_RESULT="OK (make run-serial-uefi)"
 else
     step "UEFI serial boot check (skipped: OVMF firmware not found)"
@@ -184,7 +208,7 @@ if printf '%s\n' "$tracked" | grep -E '^(build|\.venv)(/|$)' >/dev/null; then
 fi
 
 tracked_bad=$(printf '%s\n' "$tracked" | grep -E \
-    '(^|/)(__pycache__|\.pytest_cache|htmlcov|dist|\.ruff_cache|\.mypy_cache)(/|$)|\.egg-info(/|$)|\.egg-link$|(^|/)\.coverage$|\.py[cod]$|\.log$|(^|/)third_party/limine/(limine(\.exe)?|.*\.o)$' \
+    '(^|/)(__pycache__|\.pytest_cache|\.hypothesis|htmlcov|dist|\.ruff_cache|\.mypy_cache|node_modules|out|\.remotion|video-assets|video_assets)(/|$)|\.egg-info(/|$)|\.egg-link$|(^|/)\.coverage$|(^|/)coverage\.xml$|\.py[cod]$|\.log$|(^|/)third_party/limine/(limine(\.exe)?|.*\.o)$' \
     || true)
 if [ -n "$tracked_bad" ]; then
     printf '%s\n' "$tracked_bad" >&2

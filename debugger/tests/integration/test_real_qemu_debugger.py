@@ -10,10 +10,7 @@ import asyncio
 import time
 from pathlib import Path
 
-from capstone import CS_ARCH_X86, CS_MODE_64, Cs
-from elftools.elf.elffile import ELFFile
 import pytest
-
 from baremetal_onyx.cfg import build_cfg_from_bytes
 from baremetal_onyx.controller import Controller
 from baremetal_onyx.dwarf import DwarfInfo
@@ -21,8 +18,9 @@ from baremetal_onyx.symbols import SymbolTable
 from baremetal_onyx.target import Target, TargetState
 from baremetal_onyx.ui.app import OnyxApp
 from baremetal_onyx.view import DebuggerState, UiSnapshot
+from capstone import CS_ARCH_X86, CS_MODE_64, Cs
+from elftools.elf.elffile import ELFFile
 from tests.integration.qemu_harness import QemuHarness
-
 
 pytestmark = pytest.mark.integration
 
@@ -62,7 +60,7 @@ def elf_symbol_address(name: str) -> tuple[int, int]:
         elf = ELFFile(stream)
         symtab = elf.get_section_by_name(".symtab")
         assert symtab is not None, "kernel ELF has no .symtab"
-        for entry in symtab.iter_symbols():
+        for entry in symtab.iter_symbols():  # type: ignore[attr-defined]
             if entry.name == name:
                 return int(entry["st_value"]), int(entry["st_size"])
     raise AssertionError(f"ELF symbol {name!r} not found")
@@ -71,7 +69,7 @@ def elf_symbol_address(name: str) -> tuple[int, int]:
 def register_value(snapshot: UiSnapshot, name: str) -> int:
     for row in snapshot.registers:
         if row.name == name:
-            return row.value
+            return int(row.value)
     raise AssertionError(f"register {name} missing from snapshot")
 
 

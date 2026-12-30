@@ -15,7 +15,12 @@ concurrency:
 jobs:
   verify:
     name: Build, test and verify (TCG)
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python-version: ["3.12"]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
       - name: Check out repository
@@ -24,7 +29,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
           cache: pip
           cache-dependency-path: |
             requirements.txt
@@ -52,14 +57,31 @@ jobs:
       - name: Run make verify (TCG default; KVM not required)
         run: make verify
 
+      - name: Run deterministic property tests (Hypothesis max_examples=200)
+        run: make test-property
+
+      - name: Enforce debugger line+branch coverage gate
+        run: make test-cov
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ matrix.os }}-${{ matrix.python-version }}
+          path: build/coverage.xml
+          retention-days: 7
+          if-no-files-found: ignore
+
       - name: Upload verification logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: verification-logs
+          name: verification-logs-${{ matrix.os }}-${{ matrix.python-version }}
           path: |
             build/logs
             build/test-logs
             build/kernel.elf
             build/kernel.map
+            build/coverage.xml
+            .hypothesis/examples
           if-no-files-found: ignore

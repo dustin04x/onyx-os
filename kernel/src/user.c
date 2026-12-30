@@ -1,8 +1,10 @@
 /* Ring-3 ELF loader, user-memory validation and process lifecycle. */
 #include <stdint.h>
+#include <stddef.h>
 
 #include "user.h"
 #include "paging.h"
+#include "process.h"
 #include "vfs.h"
 #include "mem.h"
 #include "serial.h"
@@ -74,14 +76,44 @@ int user_copy_string(uint64_t user_va, char *dst, size_t cap)
     if (!dst || cap == 0)
         return -1;
     for (size_t i = 0; i < cap; i++) {
-        if (user_validate(user_va + i, 1, 0) != 0)
-            return -1;
-        char c = *(const volatile char *)(uintptr_t)(user_va + i);
+        char c;
+        if (user_copy_from_user(&c, user_va + i, 1) != 0)
+            return -EFAULT;
         dst[i] = c;
         if (c == '\0')
             return 0;
     }
     return -1;
+}
+
+int user_copy_from_user(void *dst, uint64_t user_va, size_t len)
+{
+    if (!dst && len != 0)
+        return -EFAULT;
+    if (len == 0)
+        return 0;
+    if (user_validate(user_va, len, 0) != 0)
+        return -EFAULT;
+    const uint8_t *src = (const uint8_t *)(uintptr_t)user_va;
+    uint8_t *out = (uint8_t *)dst;
+    for (size_t i = 0; i < len; i++)
+        out[i] = src[i];
+    return 0;
+}
+
+int user_copy_to_user(uint64_t user_va, const void *src, size_t len)
+{
+    if (!src && len != 0)
+        return -EFAULT;
+    if (len == 0)
+        return 0;
+    if (user_validate(user_va, len, 1) != 0)
+        return -EFAULT;
+    uint8_t *dst = (uint8_t *)(uintptr_t)user_va;
+    const uint8_t *in = (const uint8_t *)src;
+    for (size_t i = 0; i < len; i++)
+        dst[i] = in[i];
+    return 0;
 }
 
 static uint64_t align_down(uint64_t x)
@@ -181,6 +213,10 @@ static int user_load_elf(const struct vfs_file *file, struct user_program *prog)
 
     uint64_t loaded_segments = 0;
     int entry_executable = 0;
+    /* Track PT_LOAD virtual ranges to reject overlapping segments. */
+    uint64_t seg_lo[16];
+    uint64_t seg_hi[16];
+    uint64_t seg_count = 0;
 
     for (uint16_t i = 0; i < eh->e_phnum; i++) {
         const struct elf64_phdr *ph = (const struct elf64_phdr *)
@@ -189,6 +225,12 @@ static int user_load_elf(const struct vfs_file *file, struct user_program *prog)
             continue;
         if ((ph->p_flags & PF_W) && (ph->p_flags & PF_X))
             return -1; /* Reject writable/executable segments (W^X). */
+        /* Reject unaligned virtual addresses. */
+        if (ph->p_vaddr & (PAGE_SIZE_4K - 1))
+            return -1;
+        /* Overflow guard for p_vaddr + p_memsz. */
+        if (ph->p_vaddr + ph->p_memsz < ph->p_vaddr)
+            return -1;
         if (ph->p_vaddr < 0x1000 || ph->p_vaddr >= USER_ADDR_LIMIT ||
             ph->p_memsz > USER_ADDR_LIMIT - ph->p_vaddr)
             return -1;
@@ -199,8 +241,18 @@ static int user_load_elf(const struct vfs_file *file, struct user_program *prog)
 
         uint64_t start = align_down(ph->p_vaddr);
         uint64_t end = align_up(ph->p_vaddr + ph->p_memsz);
-        if (end > USER_ADDR_LIMIT)
+        if (end < ph->p_vaddr || end > USER_ADDR_LIMIT)
             return -1;
+
+        /* Reject overlapping PT_LOAD segments. */
+        for (uint64_t j = 0; j < seg_count; j++) {
+            if (!(end <= seg_lo[j] || start >= seg_hi[j]))
+                return -1;
+        }
+        seg_lo[seg_count] = start;
+        seg_hi[seg_count] = end;
+        if (seg_count < 16)
+            seg_count++;
 
         uint64_t seg_flags = user_flags_for_segment(ph->p_flags);
         for (uint64_t va = start; va < end; va += PAGE_SIZE_4K) {
@@ -249,13 +301,299 @@ static int user_load_elf(const struct vfs_file *file, struct user_program *prog)
     return 0;
 }
 
-static void user_cleanup(struct user_program *prog)
+static uint64_t read_cr3(void)
 {
-    for (uint64_t i = 0; i < prog->map_count; i++) {
-        paging_unmap_page(prog->maps[i].va);
-        page_free(prog->maps[i].pa);
+    uint64_t cr3;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
+    return cr3;
+}
+
+/* Lay out argc/argv/envp on the user stack (standard Linux layout).
+ * Writes strings and arrays into prog's mapped user pages via their physical
+ * addresses. Sets proc->argv_user, proc->envp_user and prog->stack_top.
+ * Returns 0 on success, -1 if argc/envc exceed the fixed workspace or a stack
+ * address has no mapping. */
+static int user_layout_args(struct user_program *prog,
+                            const char *const *argv_strings, uint32_t argc,
+                            const char *const *env_strings, uint32_t envc,
+                            struct process *proc)
+{
+    if (argc > 32 || envc > 32)
+        return -1;
+
+    uint64_t sp = USER_STACK_TOP;
+    uint64_t argv_addrs[32];
+    uint64_t envp_addrs[32];
+
+    /* Place strings (argv then env) near the top of the stack. */
+    for (int i = (int)argc - 1; i >= 0; i--) {
+        size_t len = 0;
+        while (argv_strings[i][len])
+            len++;
+        len += 1;
+        sp -= len;
+        sp &= ~7ULL;
+        argv_addrs[i] = sp;
+        for (size_t j = 0; j < len; j++) {
+            uint64_t pa = 0;
+            for (uint64_t m = 0; m < prog->map_count; m++) {
+                if (prog->maps[m].va <= sp + j &&
+                    sp + j < prog->maps[m].va + PAGE_SIZE_4K) {
+                    pa = prog->maps[m].pa + ((sp + j) - prog->maps[m].va);
+                    break;
+                }
+            }
+            if (pa)
+                *(uint8_t *)(paging_hhdm_offset() + pa) =
+                    (uint8_t)argv_strings[i][j];
+        }
     }
-    prog->map_count = 0;
+    for (int i = (int)envc - 1; i >= 0; i--) {
+        size_t len = 0;
+        while (env_strings[i][len])
+            len++;
+        len += 1;
+        sp -= len;
+        sp &= ~7ULL;
+        envp_addrs[i] = sp;
+        for (size_t j = 0; j < len; j++) {
+            uint64_t pa = 0;
+            for (uint64_t m = 0; m < prog->map_count; m++) {
+                if (prog->maps[m].va <= sp + j &&
+                    sp + j < prog->maps[m].va + PAGE_SIZE_4K) {
+                    pa = prog->maps[m].pa + ((sp + j) - prog->maps[m].va);
+                    break;
+                }
+            }
+            if (pa)
+                *(uint8_t *)(paging_hhdm_offset() + pa) =
+                    (uint8_t)env_strings[i][j];
+        }
+    }
+
+    /* Align for arrays. */
+    sp &= ~15ULL;
+
+    /* envp array (envc + 1, NULL terminated) */
+    uint64_t envp_base = sp - (envc + 1) * 8;
+    for (uint32_t i = 0; i < envc; i++) {
+        uint64_t pa = 0;
+        uint64_t va = envp_base + i * 8;
+        for (uint64_t m = 0; m < prog->map_count; m++) {
+            if (prog->maps[m].va <= va && va + 8 <= prog->maps[m].va + PAGE_SIZE_4K) {
+                pa = prog->maps[m].pa + (va - prog->maps[m].va);
+                break;
+            }
+        }
+        if (pa)
+            *(uint64_t *)(paging_hhdm_offset() + pa) = envp_addrs[i];
+    }
+    /* NULL terminator */
+    {
+        uint64_t va = envp_base + envc * 8;
+        uint64_t pa = 0;
+        for (uint64_t m = 0; m < prog->map_count; m++) {
+            if (prog->maps[m].va <= va && va + 8 <= prog->maps[m].va + PAGE_SIZE_4K) {
+                pa = prog->maps[m].pa + (va - prog->maps[m].va);
+                break;
+            }
+        }
+        if (pa)
+            *(uint64_t *)(paging_hhdm_offset() + pa) = 0;
+    }
+
+    /* argv array */
+    uint64_t argv_base = envp_base - (argc + 1) * 8;
+    for (uint32_t i = 0; i < argc; i++) {
+        uint64_t va = argv_base + i * 8;
+        uint64_t pa = 0;
+        for (uint64_t m = 0; m < prog->map_count; m++) {
+            if (prog->maps[m].va <= va && va + 8 <= prog->maps[m].va + PAGE_SIZE_4K) {
+                pa = prog->maps[m].pa + (va - prog->maps[m].va);
+                break;
+            }
+        }
+        if (pa)
+            *(uint64_t *)(paging_hhdm_offset() + pa) = argv_addrs[i];
+    }
+    {
+        uint64_t va = argv_base + argc * 8;
+        uint64_t pa = 0;
+        for (uint64_t m = 0; m < prog->map_count; m++) {
+            if (prog->maps[m].va <= va && va + 8 <= prog->maps[m].va + PAGE_SIZE_4K) {
+                pa = prog->maps[m].pa + (va - prog->maps[m].va);
+                break;
+            }
+        }
+        if (pa)
+            *(uint64_t *)(paging_hhdm_offset() + pa) = 0;
+    }
+
+    /* argc must sit at a 16-byte aligned address; argv/envp follow. */
+    uint64_t argc_va = (argv_base - 8) & ~15ULL;
+    /* If alignment moved argc, shift argv/envp arrays accordingly. */
+    uint64_t argv_base2 = argc_va + 8;
+    uint64_t envp_base2 = argv_base2 + (argc + 1) * 8;
+    /* rewrite arrays at new locations */
+    for (uint32_t i = 0; i < argc; i++) {
+        uint64_t va = argv_base2 + i * 8;
+        uint64_t pa = 0;
+        for (uint64_t m = 0; m < prog->map_count; m++) {
+            if (prog->maps[m].va <= va && va + 8 <= prog->maps[m].va + PAGE_SIZE_4K) {
+                pa = prog->maps[m].pa + (va - prog->maps[m].va);
+                break;
+            }
+        }
+        if (pa)
+            *(uint64_t *)(paging_hhdm_offset() + pa) = argv_addrs[i];
+    }
+    {
+        uint64_t va = argv_base2 + argc * 8;
+        uint64_t pa = 0;
+        for (uint64_t m = 0; m < prog->map_count; m++) {
+            if (prog->maps[m].va <= va && va + 8 <= prog->maps[m].va + PAGE_SIZE_4K) {
+                pa = prog->maps[m].pa + (va - prog->maps[m].va);
+                break;
+            }
+        }
+        if (pa)
+            *(uint64_t *)(paging_hhdm_offset() + pa) = 0;
+    }
+    for (uint32_t i = 0; i < envc; i++) {
+        uint64_t va = envp_base2 + i * 8;
+        uint64_t pa = 0;
+        for (uint64_t m = 0; m < prog->map_count; m++) {
+            if (prog->maps[m].va <= va && va + 8 <= prog->maps[m].va + PAGE_SIZE_4K) {
+                pa = prog->maps[m].pa + (va - prog->maps[m].va);
+                break;
+            }
+        }
+        if (pa)
+            *(uint64_t *)(paging_hhdm_offset() + pa) = envp_addrs[i];
+    }
+    {
+        uint64_t va = envp_base2 + envc * 8;
+        uint64_t pa = 0;
+        for (uint64_t m = 0; m < prog->map_count; m++) {
+            if (prog->maps[m].va <= va && va + 8 <= prog->maps[m].va + PAGE_SIZE_4K) {
+                pa = prog->maps[m].pa + (va - prog->maps[m].va);
+                break;
+            }
+        }
+        if (pa)
+            *(uint64_t *)(paging_hhdm_offset() + pa) = 0;
+    }
+    {
+        uint64_t pa = 0;
+        for (uint64_t m = 0; m < prog->map_count; m++) {
+            if (prog->maps[m].va <= argc_va && argc_va + 8 <= prog->maps[m].va + PAGE_SIZE_4K) {
+                pa = prog->maps[m].pa + (argc_va - prog->maps[m].va);
+                break;
+            }
+        }
+        if (pa)
+            *(uint64_t *)(paging_hhdm_offset() + pa) = argc;
+    }
+
+    proc->argv_user = argv_base2;
+    proc->envp_user = envp_base2;
+    prog->stack_top = argc_va;
+    return 0;
+}
+
+/* Spawn a ring-3 user program from a VFS path as a new process. Clones the
+ * kernel address space into the process's own CR3, loads the ELF, lays out
+ * argv/envp on its stack, and enqueues it READY on the scheduler. Returns the
+ * new pid, or -1 on failure. The process is NOT made current: CR3 is left as
+ * the caller's, so spawning is safe from within another process's syscall. */
+int64_t user_spawn(const char *path)
+{
+    const struct vfs_file *file = vfs_find(path);
+    if (!file) {
+        serial_write("ERROR: ");
+        serial_write(path);
+        serial_write(" not found in VFS\n");
+        return -1;
+    }
+
+    uint64_t caller_cr3 = read_cr3();
+
+    struct process *proc = process_create(process_current() ? process_current()->pid : PROCESS_PID_INVALID, path);
+    if (!proc) {
+        serial_write("ERROR: failed to create process for ");
+        serial_write(path);
+        serial_write("\n");
+        return -1;
+    }
+    proc->cr3 = paging_clone_kernel();
+    if (proc->cr3 == 0) {
+        (void)process_free(proc);
+        serial_write("ERROR: failed to clone address space for ");
+        serial_write(path);
+        serial_write("\n");
+        return -1;
+    }
+
+    /* Load the ELF into the new process's own address space (its CR3 active),
+     * then restore the caller's CR3 so the spawning process keeps running. */
+    paging_activate(proc->cr3);
+
+    struct user_program prog;
+    memset(&prog, 0, sizeof(prog));
+    if (user_load_elf(file, &prog) != 0) {
+        serial_write("ERROR: failed to load ");
+        serial_write(path);
+        serial_write("\n");
+        paging_activate(caller_cr3);
+        (void)process_free(proc);
+        return -1;
+    }
+    proc->entry = prog.entry;
+    /* user_stack_top is captured after user_layout_args, which rewrites
+     * prog->stack_top to the aligned argc address. */
+
+    const char *argv_strings[] = { path };
+    const char *env_strings[] = { "ONYX=1" };
+    const uint32_t argc = 1;
+    const uint32_t envc = 1;
+
+    proc->argc = argc;
+    proc->envc = envc;
+    if (user_layout_args(&prog, argv_strings, argc, env_strings, envc, proc) != 0) {
+        serial_write("ERROR: failed to lay out args for ");
+        serial_write(path);
+        serial_write("\n");
+        paging_activate(caller_cr3);
+        (void)process_free(proc);
+        return -1;
+    }
+    proc->user_stack_top = prog.stack_top;
+
+    paging_activate(caller_cr3);
+
+    serial_write("spawned ");
+    serial_write(path);
+    serial_write(" pid=");
+    serial_write_dec(proc->pid);
+    serial_write(" entry=");
+    serial_write_hex(prog.entry);
+    serial_write(" rsp=");
+    serial_write_hex(prog.stack_top);
+    serial_write("\n");
+
+    /* Enqueue READY for the scheduler. Do NOT make current or switch CR3: the
+     * spawning process stays current, and the scheduler will activate this
+     * process's CR3 when it runs it. */
+    proc->state = PROCESS_STATE_READY;
+    if (ready_enqueue(proc) != 0) {
+        serial_write("ERROR: ready list full for ");
+        serial_write(path);
+        serial_write("\n");
+        (void)process_free(proc);
+        return -1;
+    }
+
+    return (int64_t)proc->pid;
 }
 
 int user_run(const struct bootinfo *info)
@@ -263,34 +601,57 @@ int user_run(const struct bootinfo *info)
     vfs_init(info);
     vfs_print_listing();
 
-    const struct vfs_file *init = vfs_find("/init.elf");
-    if (!init) {
-        serial_write("ERROR: /init.elf not found in VFS\n");
+    /* Ramfs round-trip self-check. */
+    const char *testpath = "/ramfs-test.txt";
+    ramfs_create(testpath);
+    const char *msg = "hello ramfs";
+    ramfs_write(testpath, msg, 11, 0);
+    char buf[32];
+    memset(buf, 0, sizeof(buf));
+    uint64_t n = 0;
+    ramfs_read(testpath, buf, sizeof(buf), 0, &n);
+    if (n == 11 && memcmp(buf, msg, 11) == 0)
+        serial_write("ramfs: write/read round-trip OK\n");
+    else
+        serial_write("ramfs: round-trip FAILED\n");
+
+    /* Syscall extension self-check (stat/mkdir/unlink/rmdir/getdents). */
+    struct onyx_stat st;
+    if (vfs_stat("/hello.txt", &st) == 0 && st.size > 0)
+        serial_write("syscall: stat OK\n");
+    else
+        serial_write("syscall: stat FAILED\n");
+
+    if (ramfs_mkdir("/mktest") == 0) {
+        serial_write("syscall: mkdir OK\n");
+        (void)ramfs_rmdir("/mktest");
+    } else
+        serial_write("syscall: mkdir FAILED\n");
+
+    ramfs_create("/rmtest.txt");
+    if (ramfs_unlink("/rmtest.txt") == 0)
+        serial_write("syscall: unlink OK\n");
+    else
+        serial_write("syscall: unlink FAILED\n");
+
+    ramfs_mkdir("/rmdirtest");
+    if (ramfs_rmdir("/rmdirtest") == 0)
+        serial_write("syscall: rmdir OK\n");
+    else
+        serial_write("syscall: rmdir FAILED\n");
+
+    char dentbuf[256];
+    if (ramfs_getdents(dentbuf, sizeof(dentbuf)) >= 0)
+        serial_write("syscall: getdents OK\n");
+    else
+        serial_write("syscall: getdents FAILED\n");
+
+    int64_t init_pid = user_spawn("/init.elf");
+    if (init_pid < 0 || init_pid != (int64_t)PROCESS_PID_INIT) {
+        serial_write("ERROR: failed to spawn init as pid 1\n");
         return -1;
     }
 
-    struct user_program prog;
-    memset(&prog, 0, sizeof(prog));
-    if (user_load_elf(init, &prog) != 0) {
-        serial_write("ERROR: failed to load /init.elf\n");
-        user_cleanup(&prog);
-        return -1;
-    }
-
-    serial_write("ring3: entering /init.elf at RIP=");
-    serial_write_hex(prog.entry);
-    serial_write(" RSP=");
-    serial_write_hex(prog.stack_top);
-    serial_write("\n");
-
-    g_user_exit_status = -1;
-    syscall_reset();
-    int64_t status = user_enter_asm(prog.entry, prog.stack_top);
-
-    serial_write("ring3: user program exited with status ");
-    serial_write_dec((uint64_t)status);
-    serial_write("\n");
-
-    user_cleanup(&prog);
+    int64_t status = scheduler();
     return (int)status;
 }

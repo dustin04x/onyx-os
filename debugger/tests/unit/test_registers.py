@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import pytest
-
 from baremetal_onyx.registers import (
     RegisterError,
     RegisterLayout,
@@ -14,7 +13,6 @@ from baremetal_onyx.registers import (
     parse_target_xml,
     replace_register_bytes,
 )
-
 
 BASE_XML = b'''<target xmlns:xi="http://www.w3.org/2001/XInclude">
   <architecture>i386:x86-64</architecture>
@@ -135,7 +133,7 @@ async def test_fetch_layout_loads_target_and_nested_include_in_bounded_chunks() 
 
         async def request(self, command: bytes) -> bytes:
             self.commands.append(command)
-            prefix, path, span = command.rsplit(b":", 2)[0], command.rsplit(b":", 2)[1], command.rsplit(b":", 2)[2]
+            _prefix, path, span = command.rsplit(b":", 2)
             offset_text, length_text = span.split(b",", 1)
             offset, length = int(offset_text, 16), int(length_text, 16)
             data = self.resources[path.decode()][offset : offset + length]
@@ -199,15 +197,16 @@ def test_parse_target_xml_rejects_bad_inputs_and_missing_include() -> None:
 @pytest.mark.asyncio
 async def test_fetch_layout_rejects_bad_limits_and_invalid_qxfer_responses() -> None:
     class EmptyRemote:
-        def __init__(self, replies: list[bytes]) -> None:
+        def __init__(self, replies: list[bytes | Exception]) -> None:
             self.replies = replies
             self.commands: list[bytes] = []
 
         async def request(self, command: bytes) -> bytes:
             self.commands.append(command)
-            if isinstance(self.replies[0], Exception):
-                raise self.replies.pop(0)
-            return self.replies.pop(0)
+            reply = self.replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
 
     with pytest.raises(RegisterError, match="PacketSize is too small"):
         await fetch_register_layout(EmptyRemote([]), packet_size=16)

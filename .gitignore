@@ -1,5 +1,9 @@
 # Build outputs and logs
 /build/
+/video-assets/
+/node_modules/
+/out/
+/.remotion/
 *.log
 
 # Python
@@ -8,6 +12,8 @@ __pycache__/
 *.py[cod]
 /.pytest_cache/
 /.coverage
+/coverage.xml
+/.hypothesis/
 /htmlcov/
 
 # Built Limine host tool (generated from third_party/limine/limine.c)
@@ -21,3 +27,4 @@ __pycache__/
 *.egg-link
 .ruff_cache/
 .mypy_cache/
+bench/last.json

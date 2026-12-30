@@ -13,7 +13,6 @@ from pathlib import Path
 
 import pytest
 
-
 DWARF_FIXTURE_SOURCE = r'''
 #include <stdint.h>
 

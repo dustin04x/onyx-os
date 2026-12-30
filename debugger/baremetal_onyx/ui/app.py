@@ -11,7 +11,9 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Footer, Input
 
-from .format import sanitize_text
+from ..view import ControllerProtocol, DebuggerState, DisasmView, UiSnapshot
+from .backtrace_panel import CallStackPanel
+from .format import format_address, sanitize_text
 from .panels import (
     CfgPanel,
     DisassemblyPanel,
@@ -19,12 +21,12 @@ from .panels import (
     MemoryInput,
     MemoryPanel,
     RegistersPanel,
+    SourcePanel,
     StatusPanel,
     SymbolsPanel,
     VariablesPanel,
     WatchpointsPanel,
 )
-from ..view import ControllerProtocol, DebuggerState, DisasmView, UiSnapshot
 
 
 class OnyxApp(App[None]):
@@ -42,6 +44,7 @@ class OnyxApp(App[None]):
         Binding("w", "write_memory", "Write mem", key_display="w"),
         Binding("v", "write_register", "Write reg", key_display="v"),
         Binding("t", "watchpoint", "Watch", key_display="t"),
+        Binding("u", "panel(8)", "Backtrace"),
         Binding("up", "cursor_up", "Up", show=False),
         Binding("down", "cursor_down", "Down", show=False),
         Binding("1", "panel(1)", "Disassembly", show=False),
@@ -51,10 +54,14 @@ class OnyxApp(App[None]):
         Binding("5", "panel(5)", "Memory", show=False),
         Binding("6", "panel(6)", "Variables", show=False),
         Binding("7", "panel(7)", "Watchpoints", show=False),
+        Binding("8", "panel(8)", "Backtrace", show=False),
+        Binding("9", "panel(9)", "Source", show=False),
         Binding("tab", "next_panel", "Next panel", show=False),
         Binding("q", "quit", "Quit", key_display="q"),
         Binding("h", "return_rip", "Return to RIP", show=False),
         Binding("home", "return_rip", "Return to RIP", show=False),
+        Binding("pageup", "memory_scroll(-1)", "Memory up", show=False),
+        Binding("pagedown", "memory_scroll(1)", "Memory down", show=False),
     ]
 
     def __init__(
@@ -76,8 +83,10 @@ class OnyxApp(App[None]):
                 yield RegistersPanel(id="registers")
                 yield VariablesPanel(id="variables")
                 yield WatchpointsPanel(id="watchpoints")
+                yield CallStackPanel(id="callstack")
                 yield SymbolsPanel(id="symbols")
                 yield MemoryPanel(id="memory")
+                yield SourcePanel(id="source")
                 yield MemoryInput(id="memory-input", placeholder="address or symbol")
                 yield MemoryInput(
                     id="write-input",
@@ -120,8 +129,10 @@ class OnyxApp(App[None]):
         self.query_one("#registers", RegistersPanel).update_snapshot(snapshot)
         self.query_one("#symbols", SymbolsPanel).update_snapshot(snapshot)
         self.query_one("#memory", MemoryPanel).update_snapshot(snapshot)
+        self.query_one("#source", SourcePanel).update_snapshot(snapshot)
         self.query_one("#variables", VariablesPanel).update_snapshot(snapshot)
         self.query_one("#watchpoints", WatchpointsPanel).update_snapshot(snapshot)
+        self.query_one("#callstack", CallStackPanel).update_snapshot(snapshot)
 
         self._apply_responsive_layout()
 
@@ -140,6 +151,8 @@ class OnyxApp(App[None]):
             "memory",
             "variables",
             "watchpoints",
+            "callstack",
+            "source",
         ]
         for index, panel_id in enumerate(ids, start=1):
             panel = self.query_one(f"#{panel_id}")
@@ -164,6 +177,7 @@ class OnyxApp(App[None]):
             "write_memory",
             "write_register",
             "watchpoint",
+            "memory_scroll",
         ):
             return state is DebuggerState.STOPPED
         if action == "pause":
@@ -256,6 +270,21 @@ class OnyxApp(App[None]):
         if toggle is not None:
             await toggle(address)
 
+    async def action_memory_scroll(self, delta: int) -> None:
+        """Scroll the memory dump one full view up/down at the current base."""
+        snapshot = self.controller.snapshot
+        memory = snapshot.memory
+        if (
+            snapshot.state is not DebuggerState.STOPPED
+            or memory is None
+            or memory.data is None
+        ):
+            return
+        step = len(memory.data)
+        new_base = max(0, (memory.base or 0) + delta * step)
+        if new_base != (memory.base or 0):
+            await self.controller.set_memory_address(format_address(new_base))
+
     def _open_input(self, selector: str) -> None:
         self._close_inputs()
         widget = self.query_one(selector, MemoryInput)
@@ -271,7 +300,7 @@ class OnyxApp(App[None]):
             self.set_focus(None)
 
     async def action_next_panel(self) -> None:
-        await self.action_panel(self.active_panel % 7 + 1)
+        await self.action_panel(self.active_panel % 9 + 1)
 
     async def action_quit(self) -> None:
         await self.controller.shutdown()

@@ -24,13 +24,18 @@ SECTIONS
     . = 0xffffffff80000000;
     __kernel_start = .;
 
+    __text_start = .;
     .text : {
         *(.text .text.*)
     } :text
+    __text_end = .;
+    . = ALIGN(4096);
 
+    __rodata_start = .;
     .rodata : {
         *(.rodata .rodata.*)
     } :text
+    __rodata_end = .;
 
     /* Kept between the Limine scan markers; no unrelated data in here. */
     .limine_requests : {
@@ -38,10 +43,13 @@ SECTIONS
         KEEP(*(.limine_requests))
         KEEP(*(.limine_requests_end))
     } :text
+    . = ALIGN(4096);
 
+    __data_start = .;
     .data : {
         *(.data .data.*)
     } :text
+    __data_end = .;
 
     .bss : {
         __bss_start = .;

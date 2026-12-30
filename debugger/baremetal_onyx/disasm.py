@@ -19,9 +19,9 @@ Key rules enforced here:
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import Enum
-from typing import Iterable, Mapping
 
 import capstone
 from capstone import x86
@@ -348,7 +348,7 @@ def _normalize_original_value(address: int, value: OriginalByteValue) -> bytes:
                 f"original byte value for 0x{address:x} is out of range: {value}"
             )
         return bytes((value,))
-    if isinstance(value, (bytes, bytearray, memoryview)):
+    if isinstance(value, bytes | bytearray | memoryview):
         data = bytes(value)
         if not data:
             raise ValueError(

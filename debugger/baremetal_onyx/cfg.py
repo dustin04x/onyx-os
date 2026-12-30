@@ -42,6 +42,9 @@ EDGE_GOTO = "goto"
 EDGE_UNKNOWN = "unknown"
 EDGE_EXTERNAL = "external"
 EDGE_INVALID = "invalid"
+EDGE_CALL = "call"
+EDGE_INDIRECT = "indirect"
+EDGE_JUMP_TABLE = "jump-table (heuristic)"
 
 
 @dataclass(frozen=True)
@@ -57,6 +60,7 @@ class Edge:
     target_block: int | None = None
     target_address: int | None = None
     detail: str | None = None
+    indirect: bool = False
 
     @property
     def label(self) -> str:
@@ -246,12 +250,36 @@ def _direct_edge(
     )
 
 
+def _normalize_options(kwargs: dict) -> tuple[bool, bool, bool]:
+    jump_tables = bool(
+        kwargs.pop("jump_tables", kwargs.pop("jump_table", kwargs.pop(
+            "jump_tables_heuristic", kwargs.pop("jump_table_heuristic",
+            kwargs.pop("allow_jump_tables", kwargs.pop("heuristic_jump_tables", False))
+            ))))
+    )
+    call_edges = bool(
+        kwargs.pop("call_edges", kwargs.pop("call_edge", False))
+    )
+    indirect_markers = bool(
+        kwargs.pop("indirect_markers", kwargs.pop("indirect_marker", True))
+    )
+    return jump_tables, call_edges, indirect_markers
+
+
 def build_cfg(
     decoded: DecodeResult | None,
     symbol: Symbol | None,
     *,
     symbols: SymbolTable | None = None,
+    jump_tables: bool = False,
+    call_edges: bool = False,
+    indirect_markers: bool = True,
+    **kwargs: object,
 ) -> CFG:
+    _jt, _ce, _im = _normalize_options(dict(kwargs))
+    jump_tables = bool(jump_tables or _jt)
+    call_edges = bool(call_edges or _ce)
+    indirect_markers = bool(indirect_markers and _im)
     """Build the intraprocedural CFG from one fully decoded function range.
 
     ``decoded`` must have been produced from exactly
@@ -388,7 +416,7 @@ def build_cfg(
 
     # Build edges for each block.
     built: list[tuple[int, int, tuple[Instruction, ...], tuple[Edge, ...], tuple[CallAnnotation, ...]]] = []
-    for block_id, (start, end, block_instructions) in enumerate(raw_blocks):
+    for start, end, block_instructions in raw_blocks:
         last = block_instructions[-1]
         edges: list[Edge] = []
 
@@ -463,6 +491,7 @@ def build_cfg(
                             f"indirect jump at 0x{last.address:x} "
                             f"({last.text}); target unknown"
                         ),
+                        indirect=True,
                     )
                 )
             else:
@@ -560,7 +589,15 @@ def build_cfg_from_bytes(
     *,
     originals: OriginalBytes | None = None,
     symbols: SymbolTable | None = None,
+    jump_tables: bool = False,
+    call_edges: bool = False,
+    indirect_markers: bool = True,
+    **kwargs: object,
 ) -> CFG:
+    _jt, _ce, _im = _normalize_options(dict(kwargs))
+    jump_tables = bool(jump_tables or _jt)
+    call_edges = bool(call_edges or _ce)
+    indirect_markers = bool(indirect_markers and _im)
     """Decode ``code`` starting at ``symbol.address`` and build its CFG.
 
     ``code`` must start at the symbol start and cover the full symbol range for
@@ -569,9 +606,9 @@ def build_cfg_from_bytes(
     missing or has size 0, the returned CFG is unavailable with a reason.
     """
     if symbol is None:
-        return build_cfg(None, None, symbols=symbols)
+        return build_cfg(None, None, symbols=symbols, jump_tables=jump_tables, call_edges=call_edges, indirect_markers=indirect_markers)
     if symbol.size <= 0:
-        return build_cfg(None, symbol, symbols=symbols)
+        return build_cfg(None, symbol, symbols=symbols, jump_tables=jump_tables, call_edges=call_edges, indirect_markers=indirect_markers)
     raw = bytes(code)
     overlaid = (
         overlay_original_bytes(raw, symbol.address, originals)
@@ -579,4 +616,4 @@ def build_cfg_from_bytes(
         else raw
     )
     decoded = decode_range(overlaid, symbol.address)
-    return build_cfg(decoded, symbol, symbols=symbols)
+    return build_cfg(decoded, symbol, symbols=symbols, jump_tables=jump_tables, call_edges=call_edges, indirect_markers=indirect_markers)

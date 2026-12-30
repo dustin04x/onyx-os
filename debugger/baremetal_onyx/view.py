@@ -6,9 +6,10 @@ renders snapshots and calls controller methods; it never talks to the target.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass
 from enum import Enum
-from typing import Callable, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
 
 
 class DebuggerState(str, Enum):
@@ -109,6 +110,90 @@ class VariableRow:
 
 
 @dataclass(frozen=True)
+class SourceLocation:
+    """A source file location from DWARF line-table information.
+
+    ``line`` is 1-based; ``line == 0`` means the location is unknown.
+    ``column`` is optional (1-based when present).
+    """
+
+    path: str = ""
+    line: int = 0
+    column: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.line < 0:
+            raise ValueError(f"line must be >= 0, got {self.line}")
+        if self.column is not None and self.column < 0:
+            raise ValueError(f"column must be >= 0, got {self.column}")
+
+    @property
+    def is_available(self) -> bool:
+        return bool(self.path) and self.line > 0
+
+
+@dataclass(frozen=True)
+class StackFrame:
+    """One unwound stack frame; ``index == 0`` is the innermost frame."""
+
+    index: int = 0
+    # Frame PC/return address as read from the target.
+    address: int = 0
+    function_name: str | None = None
+    function_address: int | None = None
+    source: SourceLocation | None = None
+    # How this frame was recovered: "fp", "cfi", or "unknown".
+    unwind_method: str = "unknown"
+
+    def __post_init__(self) -> None:
+        if self.index < 0:
+            raise ValueError(f"index must be >= 0, got {self.index}")
+
+    @property
+    def is_current(self) -> bool:
+        return self.index == 0
+
+
+@dataclass(frozen=True)
+class ObjectSymbol:
+    """A global/static data object symbol (ELF ``STT_OBJECT``)."""
+
+    name: str
+    address: int = 0
+    size: int = 0
+    type_name: str | None = None
+    value: str | None = None
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class CallGraphNode:
+    """A function node in the call graph.
+
+    ``id`` is the stable node identifier referenced by
+    :class:`CallGraphEdge`. ``external`` marks a callee outside the analyzed
+    symbol set (for example an unresolved indirect target).
+    """
+
+    id: int = 0
+    name: str = ""
+    address: int | None = None
+    size: int = 0
+    external: bool = False
+
+
+@dataclass(frozen=True)
+class CallGraphEdge:
+    """A caller -> callee edge between two :class:`CallGraphNode` ids."""
+
+    source: int = 0
+    target: int = 0
+    call_site: int | None = None
+    indirect: bool = False
+    label: str = ""
+
+
+@dataclass(frozen=True)
 class UiSnapshot:
     state: DebuggerState = DebuggerState.DISCONNECTED
     status: str = "not connected"
@@ -123,6 +208,15 @@ class UiSnapshot:
     variables_error: str | None = None
     error: str | None = None
     stale: bool = False
+    backtrace: tuple[StackFrame, ...] = ()
+    backtrace_error: str | None = None
+    source: SourceLocation | None = None
+    source_error: str | None = None
+    object_symbols: tuple[ObjectSymbol, ...] = ()
+    object_symbols_error: str | None = None
+    callgraph_nodes: tuple[CallGraphNode, ...] = ()
+    callgraph_edges: tuple[CallGraphEdge, ...] = ()
+    callgraph_error: str | None = None
 
     @property
     def has_target_data(self) -> bool:

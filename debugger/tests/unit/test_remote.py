@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-
 from baremetal_onyx import remote as remote_module
 from baremetal_onyx.remote import RemoteError, RemoteSession
 from baremetal_onyx.rsp import decode_packet, encode_packet

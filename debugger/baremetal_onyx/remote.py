@@ -40,7 +40,7 @@ class RemoteSession:
         port: int,
         *,
         timeout: float = 3.0,
-    ) -> "RemoteSession":
+    ) -> RemoteSession:
         """Open a TCP connection, failing clearly when connect times out."""
         if not isinstance(host, str) or not host:
             raise RemoteError("invalid target host")
@@ -50,7 +50,7 @@ class RemoteSession:
             reader, writer = await asyncio.wait_for(
                 asyncio.open_connection(host, port), timeout=timeout
             )
-        except asyncio.TimeoutError as exc:
+        except TimeoutError as exc:
             raise RemoteError(f"connection timed out connecting to {host}:{port}") from exc
         except (OSError, ValueError, OverflowError) as exc:
             raise RemoteError(f"cannot connect to {host}:{port}: {exc}") from exc
@@ -142,7 +142,15 @@ class RemoteSession:
             raise ValueError(
                 f"outbound RSP packet exceeds {MAX_PACKET_BYTES} byte limit"
             )
-        effective_timeout = self.timeout if timeout is _DEFAULT_TIMEOUT else timeout
+        effective_timeout: float | None
+        if timeout is _DEFAULT_TIMEOUT:
+            effective_timeout = self.timeout
+        elif timeout is None:
+            effective_timeout = None
+        elif isinstance(timeout, int | float):
+            effective_timeout = float(timeout)
+        else:
+            raise RemoteError("invalid request timeout")
         async with self._request_lock:
             if self._closed:
                 raise RemoteError("RSP session is closed")
@@ -165,7 +173,7 @@ class RemoteSession:
                 if effective_timeout is None:
                     return await self._read_packet()
                 return await asyncio.wait_for(self._read_packet(), effective_timeout)
-            except asyncio.TimeoutError as exc:
+            except TimeoutError as exc:
                 # A partially consumed frame cannot be safely resynchronized;
                 # fail closed instead of letting the next request misread it.
                 await self._mark_closed()
@@ -194,7 +202,7 @@ class RemoteSession:
             return
         await self._mark_closed()
 
-    async def __aenter__(self) -> "RemoteSession":
+    async def __aenter__(self) -> RemoteSession:
         return self
 
     async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:

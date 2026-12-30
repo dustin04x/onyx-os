@@ -2,10 +2,14 @@
  * rax = syscall number, rdi/rsi/rdx = arguments, return value in rax. */
 #include <stdint.h>
 
+#include "fd.h"
 #include "idt.h"
 #include "irq.h"
+#include "mem.h"
 #include "paging.h"
+#include "process.h"
 #include "serial.h"
+#include "trace.h"
 #include "user.h"
 #include "vfs.h"
 
@@ -17,29 +21,46 @@
 #define SYS_OPEN     6
 #define SYS_READ     7
 #define SYS_CLOSE    8
+#define SYS_LSEEK    9
+#define SYS_STAT    10
+#define SYS_MKDIR   11
+#define SYS_UNLINK  12
+#define SYS_RMDIR   13
+#define SYS_GETDENTS 14
+#define SYS_GETCHAR 15
+#define SYS_GETPPID 16
+#define SYS_ABI_VERSION 17
+#define SYS_TRACE      18
+#define SYS_SPAWN   19
+#define SYS_WAIT    20
 
 #define ENOSYS 38
 #define EBADF  9
+#define ECHILD 10
 #define EINVAL 22
 #define ENOENT 2
+#define EACCES 13
+#define EEXIST 17
+#define ENOTDIR 20
+#define EISDIR 21
+#define EMFILE 24
+#define ENOSPC 28
+#define ENAMETOOLONG 36
 
-#define USER_MAX_FDS 8
+static struct fd_table g_global_fd_table_storage;
+static struct fd_table *g_global_fd_table = &g_global_fd_table_storage;
 
-struct user_fd {
-    int used;
-    const struct vfs_file *file;
-    uint64_t offset;
-};
-
-static struct user_fd g_fds[USER_MAX_FDS];
+static struct fd_table *current_fd_table(void)
+{
+    struct process *p = process_current();
+    if (p && p->fd_table)
+        return p->fd_table;
+    return g_global_fd_table;
+}
 
 static void reset_fds(void)
 {
-    for (int i = 0; i < USER_MAX_FDS; i++) {
-        g_fds[i].used = 0;
-        g_fds[i].file = 0;
-        g_fds[i].offset = 0;
-    }
+    fd_table_reset(g_global_fd_table);
 }
 
 static int64_t sys_write(uint64_t fd, uint64_t buf, uint64_t len)
@@ -49,64 +70,147 @@ static int64_t sys_write(uint64_t fd, uint64_t buf, uint64_t len)
     if (len == 0)
         return 0;
     if (user_validate(buf, (size_t)len, 0) != 0)
-        return -EINVAL;
-    const char *p = (const char *)(uintptr_t)buf;
-    for (uint64_t i = 0; i < len; i++)
-        serial_putc(p[i]);
+        return -EFAULT;
+    for (uint64_t i = 0; i < len; i++) {
+        char c;
+        if (user_copy_from_user(&c, buf + i, 1) != 0)
+            return -EFAULT;
+        serial_putc(c);
+    }
     return (int64_t)len;
 }
 
-static int64_t sys_open(uint64_t path_va)
+static int64_t sys_open(uint64_t path_va, uint64_t flags)
 {
-    char path[128];
+    char path[VFS_PATH_MAX];
     if (user_copy_string(path_va, path, sizeof(path)) != 0)
         return -EINVAL;
+    /* Only the low access bits and the creation/modification flags we
+     * implement are allowed. */
+    if ((flags & O_ACCMODE) != O_RDONLY &&
+        (flags & O_ACCMODE) != O_WRONLY &&
+        (flags & O_ACCMODE) != O_RDWR)
+        return -EINVAL;
+    if (flags & ~(O_ACCMODE | O_CREAT | O_TRUNC | O_APPEND))
+        return -EINVAL;
+
     const struct vfs_file *file = vfs_find(path);
-    if (!file)
-        return -ENOENT;
-    for (int i = 3; i < USER_MAX_FDS; i++) {
-        if (!g_fds[i].used) {
-            g_fds[i].used = 1;
-            g_fds[i].file = file;
-            g_fds[i].offset = 0;
-            return i;
-        }
+    if (!file) {
+        if (!(flags & O_CREAT))
+            return -ENOENT;
+        if (ramfs_create(path) != 0)
+            return -ENOSPC;
+        file = vfs_find(path);
+        if (!file)
+            return -ENOSPC;
     }
-    return -24; /* EMFILE */
+    if ((flags & O_TRUNC) && ramfs_truncate(path) != 0)
+        return -EACCES; /* read-only module file cannot be truncated */
+
+    struct fd_table *t = current_fd_table();
+    int fd = fd_table_alloc(t, file, (uint32_t)flags);
+    if (fd < 0)
+        return -EMFILE;
+    return fd;
 }
 
 static int64_t sys_read(uint64_t fd, uint64_t buf, uint64_t len)
 {
-    if (fd < 3 || fd >= USER_MAX_FDS || !g_fds[fd].used)
+    struct fd_table *t = current_fd_table();
+    if (fd >= PROC_FD_MAX || !t->entries[fd].used)
         return -EBADF;
     if (len == 0)
         return 0;
-    if (user_validate(buf, (size_t)len, 1) != 0)
-        return -EINVAL;
-    const struct vfs_file *file = g_fds[fd].file;
-    if (g_fds[fd].offset >= file->size)
+    const struct vfs_file *file = t->entries[fd].file;
+    if (t->entries[fd].offset >= file->size)
         return 0;
-    uint64_t avail = file->size - g_fds[fd].offset;
+    uint64_t avail = file->size - t->entries[fd].offset;
     uint64_t n = len < avail ? len : avail;
-    const uint8_t *src = (const uint8_t *)file->data + g_fds[fd].offset;
-    uint8_t *dst = (uint8_t *)(uintptr_t)buf;
-    for (uint64_t i = 0; i < n; i++)
-        dst[i] = src[i];
-    g_fds[fd].offset += n;
+    if (n == 0)
+        return 0;
+    if (user_validate(buf, (size_t)n, 1) != 0)
+        return -EFAULT;
+    const uint8_t *src = (const uint8_t *)file->data + t->entries[fd].offset;
+    if (user_copy_to_user(buf, src, (size_t)n) != 0)
+        return -EFAULT;
+    t->entries[fd].offset += n;
     return (int64_t)n;
 }
 
 static int64_t sys_close(uint64_t fd)
 {
-    if (fd < 3 || fd >= USER_MAX_FDS || !g_fds[fd].used)
+    struct fd_table *t = current_fd_table();
+    if (fd >= PROC_FD_MAX || !t->entries[fd].used)
         return -EBADF;
-    g_fds[fd].used = 0;
-    g_fds[fd].file = 0;
-    g_fds[fd].offset = 0;
+    (void)fd_table_close(t, (int)fd);
     return 0;
 }
 
-/* Called by user_run() before entering ring 3. */
+static int64_t sys_stat(uint64_t path_va, uint64_t stat_va)
+{
+    char path[VFS_PATH_MAX];
+    if (user_copy_string(path_va, path, sizeof(path)) != 0)
+        return -EINVAL;
+    if (user_validate(stat_va, sizeof(struct onyx_stat), 1) != 0)
+        return -EFAULT;
+    struct onyx_stat st;
+    memset(&st, 0, sizeof(st));
+    if (vfs_stat(path, &st) != 0)
+        return -ENOENT;
+    if (user_copy_to_user(stat_va, &st, sizeof(st)) != 0)
+        return -EFAULT;
+    return 0;
+}
+
+static int64_t sys_mkdir(uint64_t path_va)
+{
+    char path[VFS_PATH_MAX];
+    if (user_copy_string(path_va, path, sizeof(path)) != 0)
+        return -EINVAL;
+    return ramfs_mkdir(path);
+}
+
+static int64_t sys_unlink(uint64_t path_va)
+{
+    char path[VFS_PATH_MAX];
+    if (user_copy_string(path_va, path, sizeof(path)) != 0)
+        return -EINVAL;
+    return ramfs_unlink(path);
+}
+
+static int64_t sys_rmdir(uint64_t path_va)
+{
+    char path[VFS_PATH_MAX];
+    if (user_copy_string(path_va, path, sizeof(path)) != 0)
+        return -EINVAL;
+    return ramfs_rmdir(path);
+}
+
+static int64_t sys_getdents(uint64_t fd, uint64_t buf, uint64_t len)
+{
+    struct fd_table *t = current_fd_table();
+    if (fd >= PROC_FD_MAX || !t->entries[fd].used)
+        return -EBADF;
+    if (user_validate(buf, (size_t)len, 1) != 0)
+        return -EFAULT;
+    char kbuf[256];
+    int n = ramfs_getdents(kbuf, sizeof(kbuf));
+    if (n < 0)
+        return (int64_t)n;
+    if ((uint64_t)n > len)
+        n = (int)len;
+    if (user_copy_to_user(buf, kbuf, (size_t)n) != 0)
+        return -EFAULT;
+    return (int64_t)n;
+}
+
+static int64_t sys_getchar(void)
+{
+    return (int64_t)serial_getc();
+}
+
+/* Called by user_run() before entering ring 3. Resets the shared fd table;
+ * process state is owned by process.c and must not be cleared here. */
 void syscall_reset(void)
 {
     reset_fds();
@@ -121,24 +225,39 @@ void syscall_dispatch(struct trap_frame *frame)
     case SYS_WRITE:
         ret = sys_write(frame->rdi, frame->rsi, frame->rdx);
         break;
-    case SYS_EXIT:
-        g_user_exit_status = (int64_t)frame->rdi;
+    case SYS_EXIT: {
+        int64_t status = (int64_t)frame->rdi;
+        (void)process_exit_current(status);
+        g_user_exit_status = status;
         user_exit_asm();
         /* Unreachable. */
+    }
     case SYS_TICKS:
         ret = (int64_t)timer_ticks();
         break;
-    case SYS_YIELD:
-        interrupts_enable();
-        __asm__ volatile("hlt");
-        interrupts_disable();
-        ret = 0;
+    case SYS_YIELD: {
+        /* Cooperatively give up the CPU: save our ring-3 context, mark
+         * ourselves READY, enqueue, and switch to the next process. */
+        struct process *cur = process_current();
+        if (cur) {
+            frame->rax = 0; /* yield returns 0 */
+            process_save_context(cur, frame);
+            cur->ctx_valid = 1;
+            cur->state = PROCESS_STATE_READY;
+            (void)ready_enqueue(cur);
+            process_clear_current();
+        }
+        g_user_exit_status = 0;
+        user_exit_asm();
+        /* Unreachable. */
+    }
+    case SYS_GETPID: {
+        const struct process *cur = process_current();
+        ret = cur ? (int64_t)cur->pid : -1;
         break;
-    case SYS_GETPID:
-        ret = 1;
-        break;
+    }
     case SYS_OPEN:
-        ret = sys_open(frame->rdi);
+        ret = sys_open(frame->rdi, frame->rsi);
         break;
     case SYS_READ:
         ret = sys_read(frame->rdi, frame->rsi, frame->rdx);
@@ -146,10 +265,89 @@ void syscall_dispatch(struct trap_frame *frame)
     case SYS_CLOSE:
         ret = sys_close(frame->rdi);
         break;
+    case SYS_STAT:
+        ret = sys_stat(frame->rdi, frame->rsi);
+        break;
+    case SYS_MKDIR:
+        ret = sys_mkdir(frame->rdi);
+        break;
+    case SYS_UNLINK:
+        ret = sys_unlink(frame->rdi);
+        break;
+    case SYS_RMDIR:
+        ret = sys_rmdir(frame->rdi);
+        break;
+    case SYS_GETDENTS:
+        ret = sys_getdents(frame->rdi, frame->rsi, frame->rdx);
+        break;
+    case SYS_GETCHAR:
+        ret = sys_getchar();
+        break;
+    case SYS_LSEEK: {
+        struct fd_table *t = current_fd_table();
+        if (frame->rdi >= PROC_FD_MAX || !t->entries[frame->rdi].used) { ret = -EBADF; break; }
+        if (frame->rsi > (uint64_t)INT64_MAX) { ret = -EINVAL; break; }
+        t->entries[frame->rdi].offset = frame->rsi;
+        ret = (int64_t)t->entries[frame->rdi].offset;
+        break;
+    }
+    case SYS_GETPPID: {
+        const struct process *cur = process_current();
+        ret = cur ? (int64_t)cur->ppid : -1;
+        break;
+    }
+    case SYS_ABI_VERSION:
+        ret = 2;
+        break;
+    case SYS_TRACE:
+        ret = trace_enable ? 1 : 0;
+        trace_enable = frame->rdi ? 1 : 0;
+        break;
+    case SYS_SPAWN: {
+        char path[VFS_PATH_MAX];
+        if (user_copy_string(frame->rdi, path, sizeof(path)) != 0) {
+            ret = -EINVAL;
+            break;
+        }
+        ret = user_spawn(path);
+        break;
+    }
+    case SYS_WAIT: {
+        struct process *cur = process_current();
+        uint64_t pid = frame->rdi;
+        if (!cur) {
+            ret = -ECHILD;
+            break;
+        }
+        struct process *child = process_find(pid);
+        if (!child || child->ppid != cur->pid) {
+            ret = -ECHILD;
+            break;
+        }
+        if (child->state == PROCESS_STATE_EXITED) {
+            int64_t status = child->exit_status;
+            /* Reap the child: free its address space/fd table and zero the
+             * slot so the table stays slot_blank-clean for reuse. */
+            (void)process_free(child);
+            ret = status;
+            break;
+        }
+        /* Valid live child: block until the child exits and wake us with
+         * its status in saved rax. */
+        process_save_context(cur, frame);
+        cur->ctx_valid = 1;
+        cur->state = PROCESS_STATE_WAITING;
+        cur->wait_pid = pid;
+        process_clear_current();
+        g_user_exit_status = 0;
+        user_exit_asm();
+        /* Unreachable. */
+    }
     default:
         ret = -ENOSYS;
         break;
     }
 
+    trace_record(num, frame->rdi, frame->rsi, frame->rdx, ret);
     frame->rax = (uint64_t)ret;
 }

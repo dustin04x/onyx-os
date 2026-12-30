@@ -7,6 +7,7 @@ from textual.binding import Binding
 from textual.message import Message
 from textual.widgets import Input, Static
 
+from ..view import DebuggerState, SymbolRow, UiSnapshot
 from .format import (
     format_address,
     format_memory,
@@ -16,7 +17,6 @@ from .format import (
     rich_style,
     sanitize_text,
 )
-from ..view import DebuggerState, SymbolRow, UiSnapshot
 
 
 def _is_stale(snapshot: UiSnapshot) -> bool:
@@ -54,6 +54,8 @@ class StatusPanel(Static):
 
 
 class DisassemblyPanel(Static):
+    """Render the target disassembly with cursor/RIP/breakpoint markers."""
+
     def update_snapshot(self, snapshot: UiSnapshot) -> None:
         if snapshot.state in (DebuggerState.DISCONNECTED, DebuggerState.CONNECTING):
             self.update("No target data")
@@ -68,13 +70,27 @@ class DisassemblyPanel(Static):
         if snapshot.disasm.message:
             lines.append(Text(sanitize_text(snapshot.disasm.message), style=rich_style("error")))
         for row in snapshot.disasm.lines:
-            marker = ">" if row.is_cursor else ("*" if row.is_current else " ")
+            # Cursor and current RIP are tracked independently so a moved
+            # cursor does not hide the real instruction pointer.
+            if row.is_cursor:
+                marker = ">"
+            elif row.is_current:
+                marker = "*"
+            else:
+                marker = " "
             bp = "B" if row.is_breakpoint else " "
-            style = "current-rip" if row.is_current else ("cursor" if row.is_cursor else "address")
+            if row.is_current:
+                style = "current-rip"
+            elif row.is_cursor:
+                style = "cursor"
+            else:
+                style = "address"
             line = Text(
                 f"{marker}{bp} {format_address(row.address)}  {sanitize_text(row.text)}",
                 style=rich_style(style),
             )
+            if row.is_breakpoint:
+                line.stylize("bold", 1, 2)
             lines.append(line)
         self.update(_finish_panel(lines, snapshot))
 
@@ -138,7 +154,8 @@ class RegistersPanel(Static):
         if not snapshot.registers:
             self.update(_no_data_message(snapshot, "registers"))
             return
-        lines = [format_register(row.name, row.value) for row in snapshot.registers]
+        lines = [Text("REGISTER  VALUE", style="dim")]
+        lines.extend(format_register(row.name, row.value) for row in snapshot.registers)
         self.update(_finish_panel(lines, snapshot))
 
 
@@ -200,7 +217,10 @@ class SymbolsPanel(Static):
     async def action_activate_selection(self) -> None:
         if not self._symbols:
             return
-        await self.app.controller.select_address(self._symbols[self._selected].address)
+        controller = getattr(self.app, "controller", None)
+        if controller is None:
+            return
+        await controller.select_address(self._symbols[self._selected].address)
 
 
 class MemoryPanel(Static):
@@ -226,11 +246,11 @@ class MemoryPanel(Static):
             )
             return
         if memory.data is None:
-            self.update("No memory data")
+            self.update(_no_data_message(snapshot, "memory"))
             return
         lines = [
             Text(
-                f"{sanitize_text(memory.source)}  @  {format_address(memory.base)}",
+                f"{sanitize_text(memory.source)}  @  {format_address(memory.base)}  ({len(memory.data)} bytes)",
                 style=rich_style("symbol"),
             )
         ]
@@ -282,6 +302,41 @@ class WatchpointsPanel(Static):
             return
         lines = [format_watchpoint(row) for row in snapshot.watchpoints]
         self.update(_finish_panel(lines, snapshot))
+
+
+class SourcePanel(Static):
+    def update_snapshot(self, snapshot: UiSnapshot) -> None:
+        if snapshot.state in (DebuggerState.DISCONNECTED, DebuggerState.CONNECTING):
+            self.update("No target data")
+            return
+        if snapshot.source_error:
+            self.update(
+                _finish_panel(
+                    [
+                        Text(
+                            sanitize_text(snapshot.source_error),
+                            style=rich_style("error"),
+                        )
+                    ],
+                    snapshot,
+                )
+            )
+            return
+        source = snapshot.source
+        if source is None or not source.is_available:
+            self.update(_no_data_message(snapshot, "source"))
+            return
+        location = source.path
+        if source.line > 0:
+            location += f":{source.line}"
+            if source.column is not None and source.column > 0:
+                location += f":{source.column}"
+        self.update(
+            _finish_panel(
+                [Text(sanitize_text(location), style=rich_style("symbol"))],
+                snapshot,
+            )
+        )
 
 
 class MemoryInput(Input):

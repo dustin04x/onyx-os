@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-
 from baremetal_onyx import controller as controller_module
 from baremetal_onyx.controller import (
     DISASM_FALLBACK_BYTES,
@@ -25,7 +24,6 @@ from baremetal_onyx.rsp import StopReply
 from baremetal_onyx.symbols import Symbol, SymbolTable, SymbolTableError
 from baremetal_onyx.target import TargetError, TargetState, Watchpoint
 from baremetal_onyx.view import DebuggerState, UiSnapshot
-
 
 CODE_BASE = 0x1000
 STACK_BASE = 0x8000
