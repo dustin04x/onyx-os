@@ -174,13 +174,9 @@ def test_alloc_returns_distinct_page_aligned_pages(count: int) -> None:
 
 @given(
     st.data(),
-    st.integers(min_value=0, max_value=8 * PAGE_SIZE).map(
-        lambda n: (0x100000, 0x100000 + n)
-    ),
+    st.integers(min_value=0, max_value=8 * PAGE_SIZE).map(lambda n: (0x100000, 0x100000 + n)),
 )
-def test_free_then_alloc_reuses_in_lifo_order(
-    data: st.DataObject, region: tuple[int, int]
-) -> None:
+def test_free_then_alloc_reuses_in_lifo_order(data: st.DataObject, region: tuple[int, int]) -> None:
     base, end = region
     usable = (end - base) // PAGE_SIZE
     if usable < 2:
@@ -231,9 +227,7 @@ def test_exhaustion_returns_zero_and_recovers_after_free(count: int) -> None:
     assert alloc.alloc() == 0  # still exhausted
 
 
-@given(
-    st.lists(st.integers(min_value=0, max_value=4000), min_size=1, max_size=10)
-)
+@given(st.lists(st.integers(min_value=0, max_value=4000), min_size=1, max_size=10))
 def test_kmalloc_kfree_returns_pages_to_pool(sizes: list[int]) -> None:
     regions = [(0x100000, 0x100000 + 64 * PAGE_SIZE)]
     alloc = Allocator(regions)

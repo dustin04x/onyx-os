@@ -85,7 +85,7 @@ def ops(*items: tuple[str, tuple[int, ...] | int]) -> tuple[ExprOp, ...]:
     return tuple(result)
 
 
-def evaluate_sync(
+def evaluate_sync(  # type: ignore[no-untyped-def]
     expression: tuple[ExprOp, ...],
     *,
     registers: dict[str, int] | None = None,
@@ -100,7 +100,7 @@ def evaluate_sync(
             registers=registers or {},
             cfa=cfa,
             frame_base=frame_base,
-            read_memory=read_memory,  # type: ignore[arg-type]
+            read_memory=read_memory,
             pointer_size=pointer_size,
         )
     )
@@ -111,9 +111,7 @@ def evaluate_sync(
     st.integers(-VALUE_BOUND, VALUE_BOUND),
     st.sampled_from(BINARY_OPS),
 )
-def test_binary_operations_match_python_semantics(
-    left: int, right: int, name: str
-) -> None:
+def test_binary_operations_match_python_semantics(left: int, right: int, name: str) -> None:
     expression = ops(
         ("DW_OP_consts", left),
         ("DW_OP_consts", right),
@@ -234,7 +232,15 @@ def stack_programs(draw: st.DrawFn) -> tuple[tuple[ExprOp, ...], int]:
         if model:
             available += ["dup", "drop", "neg", "not", "abs", "plus_uconst", "pick"]
         if len(model) >= 2:
-            available += ["over", "swap", "DW_OP_plus", "DW_OP_minus", "DW_OP_and", "DW_OP_or", "DW_OP_xor"]
+            available += [
+                "over",
+                "swap",
+                "DW_OP_plus",
+                "DW_OP_minus",
+                "DW_OP_and",
+                "DW_OP_or",
+                "DW_OP_xor",
+            ]
         if len(model) >= 3:
             available += ["rot"]
         choice = draw(st.sampled_from(available))
@@ -337,9 +343,7 @@ def test_breg_forms_match_register_plus_offset(
     st.sampled_from([(0, "rax"), (5, "rdi"), (7, "rsp"), (16, "rip")]),
     st.integers(min_value=0, max_value=(1 << 64) - 1),
 )
-def test_reg_forms_return_exact_register_value(
-    register: tuple[int, str], value: int
-) -> None:
+def test_reg_forms_return_exact_register_value(register: tuple[int, str], value: int) -> None:
     regnum, name = register
     registers = {name: value}
 
@@ -376,9 +380,7 @@ def test_fbreg_uses_frame_base_when_present_and_cfa_otherwise(
     st.integers(min_value=1, max_value=8),
     st.binary(min_size=8, max_size=8),
 )
-def test_deref_size_reads_exact_little_endian_bytes(
-    address: int, size: int, data: bytes
-) -> None:
+def test_deref_size_reads_exact_little_endian_bytes(address: int, size: int, data: bytes) -> None:
     calls: list[tuple[int, int]] = []
 
     async def reader(read_address: int, length: int) -> bytes:
@@ -451,9 +453,7 @@ def test_arbitrary_expressions_fail_closed(
 
 @given(st.integers(min_value=0, max_value=MAX_EXPRESSION_STACK + 44))
 def test_stack_depth_boundary(count: int) -> None:
-    expression = tuple(ExprOp("DW_OP_lit1") for _ in range(count)) + (
-        ExprOp("DW_OP_stack_value"),
-    )
+    expression = tuple(ExprOp("DW_OP_lit1") for _ in range(count)) + (ExprOp("DW_OP_stack_value"),)
 
     if count > MAX_EXPRESSION_STACK:
         with pytest.raises(DwarfError, match="too deep"):

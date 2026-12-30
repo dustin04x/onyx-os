@@ -57,9 +57,7 @@ def format_state(state: DebuggerState) -> str:
 def format_variable(row: VariableRow) -> Text:
     """Format one inspected DWARF variable without trusting target text."""
     text = Text()
-    scope = {"parameter": "param", "local": "local", "global": "global"}.get(
-        row.scope, row.scope
-    )
+    scope = {"parameter": "param", "local": "local", "global": "global"}.get(row.scope, row.scope)
     text.append(f"[{sanitize_text(scope)}] ", style="dim")
     text.append(sanitize_text(row.name), style=rich_style("symbol"))
     text.append(": ", style="dim")
@@ -98,7 +96,7 @@ def format_memory(base: int, data: bytes | None, error: str | None = None) -> st
 
     lines: list[str] = []
     for offset in range(0, len(data), 16):
-        chunk = data[offset:offset + 16]
+        chunk = data[offset : offset + 16]
         address = format_dump_address(base + offset)
         hex_part = " ".join(f"{byte:02x}" for byte in chunk)
         ascii_part = "".join(chr(byte) if 32 <= byte <= 126 else "." for byte in chunk)

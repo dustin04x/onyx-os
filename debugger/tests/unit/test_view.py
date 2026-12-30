@@ -38,9 +38,7 @@ def test_source_location_defaults_and_availability() -> None:
         ({"column": -1}, "column must be >= 0"),
     ],
 )
-def test_source_location_rejects_negative_positions(
-    kwargs: dict[str, int], message: str
-) -> None:
+def test_source_location_rejects_negative_positions(kwargs: dict[str, int], message: str) -> None:
     with pytest.raises(ValueError, match=message):
         SourceLocation(**kwargs)
 
@@ -48,7 +46,7 @@ def test_source_location_rejects_negative_positions(
 def test_source_location_is_frozen_and_hashable() -> None:
     loc = SourceLocation(path="a.c", line=1, column=2)
     with pytest.raises(FrozenInstanceError):
-        loc.line = 2  # type: ignore[misc]
+        loc.line = 2
     assert hash(loc) == hash(SourceLocation(path="a.c", line=1, column=2))
     assert len({loc, SourceLocation(path="a.c", line=1, column=2)}) == 1
 
@@ -87,7 +85,7 @@ def test_stack_frame_equality_hash_and_immutability() -> None:
     assert frame != different
     assert len({frame, same, different}) == 2
     with pytest.raises(FrozenInstanceError):
-        frame.address = 0  # type: ignore[misc]
+        frame.address = 0
 
 
 def test_object_symbol_defaults_equality_and_hash() -> None:
@@ -123,7 +121,7 @@ def test_object_symbol_defaults_equality_and_hash() -> None:
     )
     assert resolved != ObjectSymbol(name="g_ticks", address=0x402000, size=8)
     with pytest.raises(FrozenInstanceError):
-        resolved.value = "43"  # type: ignore[misc]
+        resolved.value = "43"
 
 
 def test_call_graph_node_and_edge_defaults_equality_and_hash() -> None:
@@ -147,12 +145,8 @@ def test_call_graph_node_and_edge_defaults_equality_and_hash() -> None:
     assert not edge.indirect
     assert edge.label == ""
 
-    call = CallGraphEdge(
-        source=1, target=2, call_site=0x401010, indirect=False, label="kmain"
-    )
-    call_same = CallGraphEdge(
-        source=1, target=2, call_site=0x401010, indirect=False, label="kmain"
-    )
+    call = CallGraphEdge(source=1, target=2, call_site=0x401010, indirect=False, label="kmain")
+    call_same = CallGraphEdge(source=1, target=2, call_site=0x401010, indirect=False, label="kmain")
     assert call == call_same
     assert hash(call) == hash(call_same)
     assert call != CallGraphEdge(source=1, target=2, indirect=True)
@@ -160,9 +154,9 @@ def test_call_graph_node_and_edge_defaults_equality_and_hash() -> None:
     assert len({call, call_same}) == 1
 
     with pytest.raises(FrozenInstanceError):
-        node_a.name = "other"  # type: ignore[misc]
+        node_a.name = "other"
     with pytest.raises(FrozenInstanceError):
-        call.target = 3  # type: ignore[misc]
+        call.target = 3
 
 
 def test_ui_snapshot_backward_compatible_defaults() -> None:
@@ -221,7 +215,7 @@ def test_ui_snapshot_accepts_new_fields_and_is_hashable() -> None:
     assert len({snapshot, same}) == 1
     assert snapshot.has_target_data
     with pytest.raises(FrozenInstanceError):
-        snapshot.status = "running"  # type: ignore[misc]
+        snapshot.status = "running"
 
 
 def test_new_view_models_are_frozen_dataclasses() -> None:

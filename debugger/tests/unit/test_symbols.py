@@ -209,9 +209,9 @@ def test_containing_requires_positive_size_and_respects_exclusive_end() -> None:
 
     # Act / Assert
     assert table.containing(0x1000) == sized
-    assert table.containing(0x100f) == sized
+    assert table.containing(0x100F) == sized
     assert table.containing(0x1010) is None
-    assert table.containing(0x0fff) is None
+    assert table.containing(0x0FFF) is None
     assert table.containing(0x2000) is None
     assert zero.contains(0x2000) is False
     assert sized.contains(0x1000) is True
@@ -283,7 +283,7 @@ def test_nearest_is_floor_lookup_including_size_zero_symbols() -> None:
     table = SymbolTable([later, zero, first])
 
     # Act / Assert
-    assert table.nearest(0x0fff) is None
+    assert table.nearest(0x0FFF) is None
     assert table.nearest(0x1000) == first
     assert table.nearest(0x1100) == first
     assert table.nearest(0x1200) == zero
@@ -293,7 +293,7 @@ def test_nearest_is_floor_lookup_including_size_zero_symbols() -> None:
 
 def test_resolve_exact_and_containing_with_offset_labels() -> None:
     # Arrange
-    fn = Symbol("test_function", 0xffffffff80000000, 0x20)
+    fn = Symbol("test_function", 0xFFFFFFFF80000000, 0x20)
     table = SymbolTable([fn])
 
     # Act
@@ -395,7 +395,6 @@ def test_elf_without_symtab_raises_clear_error(elf_files: ElfFixtures) -> None:
 
 
 def test_object_symbols_parsed_from_kernel_elf() -> None:
-
     from baremetal_onyx.symbols import SymbolTable
 
     table = SymbolTable.from_elf("build/kernel.elf")

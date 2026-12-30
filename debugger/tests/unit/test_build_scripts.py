@@ -11,9 +11,7 @@ SCRIPTS = REPO_ROOT / "scripts"
 
 
 @pytest.mark.parametrize("script_name", ["run_serial.sh", "run_debug.sh"])
-def test_debug_scripts_reject_symlinked_log_parent(
-    script_name: str, tmp_path: Path
-) -> None:
+def test_debug_scripts_reject_symlinked_log_parent(script_name: str, tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     build = repo / "build"
     build.mkdir(parents=True)
@@ -89,9 +87,7 @@ def test_make_iso_rejects_symlinked_build_root_before_stage_delete(tmp_path: Pat
     build.symlink_to(outside, target_is_directory=True)
     (outside / "kernel.elf").write_text("dummy ELF")
     (kernel_dir / "limine.conf").write_text("dummy config")
-    (scripts / "verify_limine.sh").write_text(
-        (SCRIPTS / "verify_limine.sh").read_text()
-    )
+    (scripts / "verify_limine.sh").write_text((SCRIPTS / "verify_limine.sh").read_text())
     fake_xorriso = fake_bin / "xorriso"
     fake_xorriso.write_text("#!/bin/sh\nexit 1\n")
     fake_xorriso.chmod(0o755)
@@ -122,11 +118,11 @@ def _write_fake_qemu(bin_dir: Path) -> Path:
         'printf \'%s\\n\' "$@" > "$QEMU_ARGS_OUT"\n'
         'while [ "$#" -gt 0 ]; do\n'
         '    if [ "$1" = "-serial" ]; then\n'
-        '        log=${2#file:}\n'
-        '        printf \'serial boot OK\\n\' > "$log"\n'
-        '    fi\n'
-        '    shift\n'
-        'done\n'
+        "        log=${2#file:}\n"
+        "        printf 'serial boot OK\\n' > \"$log\"\n"
+        "    fi\n"
+        "    shift\n"
+        "done\n"
         "exit 0\n",
         encoding="utf-8",
     )
@@ -366,9 +362,7 @@ def test_find_ovmf_explicit_overrides(tmp_path: Path) -> None:
     assert combined.returncode == 0
     assert combined.stdout.strip() == f"bios {firmware}"
 
-    split = find(
-        {"ONYX_OVMF_CODE": str(code_file), "ONYX_OVMF_VARS": str(vars_file)}
-    )
+    split = find({"ONYX_OVMF_CODE": str(code_file), "ONYX_OVMF_VARS": str(vars_file)})
     assert split.returncode == 0
     assert split.stdout.strip() == f"pflash {code_file} {vars_file}"
 
@@ -409,9 +403,7 @@ def test_makefile_and_ci_wiring() -> None:
             line.startswith(f"{target}:") for line in makefile.splitlines()
         ), f"Makefile is missing target {target}"
 
-    workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(
-        encoding="utf-8"
-    )
+    workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     for needle in (
         "make verify",
         "qemu-system-x86",
@@ -468,9 +460,7 @@ def test_makefile_timeouts_and_delete_on_error() -> None:
 
 
 def test_ci_uploads_both_log_directories() -> None:
-    workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(
-        encoding="utf-8"
-    )
+    workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "build/logs" in workflow
     assert "build/test-logs" in workflow
 
@@ -529,7 +519,7 @@ def test_ipv6_gdb_endpoint_is_bracketed(tmp_path: Path) -> None:
     fake_bin.mkdir()
     fake_qemu = fake_bin / "qemu-system-x86_64"
     fake_qemu.write_text(
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$QEMU_ARGS_OUT\"\nexit 0\n",
+        '#!/bin/sh\nprintf \'%s\\n\' "$@" > "$QEMU_ARGS_OUT"\nexit 0\n',
         encoding="utf-8",
     )
     fake_qemu.chmod(0o755)

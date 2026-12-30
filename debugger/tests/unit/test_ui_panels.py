@@ -28,7 +28,7 @@ class FakeController:
     def snapshot(self) -> UiSnapshot:
         return self._snapshot
 
-    def set_listener(self, listener) -> None:
+    def set_listener(self, listener) -> None:  # type: ignore[no-untyped-def]
         self.listener = listener
 
     def publish(self, snapshot: UiSnapshot) -> None:
@@ -66,13 +66,13 @@ class FakeController:
     async def set_memory_address(self, text: str) -> None:
         self.calls.append(f"memory:{text}")
 
-    async def write_memory(self, address, data) -> None:
+    async def write_memory(self, address, data) -> None:  # type: ignore[no-untyped-def]
         self.calls.append(f"write_memory:{address}:{data!r}")
 
     async def write_memory_text(self, text: str) -> None:
         self.calls.append(f"write_memory_text:{text}")
 
-    async def write_register(self, name: str, value) -> None:
+    async def write_register(self, name: str, value) -> None:  # type: ignore[no-untyped-def]
         self.calls.append(f"write_register:{name}:{value!r}")
 
     async def write_register_text(self, text: str) -> None:

@@ -14,22 +14,24 @@ from baremetal_onyx.registers import (
     replace_register_bytes,
 )
 
-BASE_XML = b'''<target xmlns:xi="http://www.w3.org/2001/XInclude">
+BASE_XML = b"""<target xmlns:xi="http://www.w3.org/2001/XInclude">
   <architecture>i386:x86-64</architecture>
   <xi:include href="core.xml"/>
   <feature name="org.gnu.gdb.i386.core">
     <reg name="rip" bitsize="64" regnum="16" type="code_ptr"/>
     <reg name="eflags" bitsize="32" regnum="17" type="i386_eflags"/>
   </feature>
-</target>'''
-CORE_XML = b'''<feature name="org.gnu.gdb.i386.core">
+</target>"""
+CORE_XML = b"""<feature name="org.gnu.gdb.i386.core">
   <reg name="rax" bitsize="64" regnum="0" type="int"/>
   <reg name="rbx" bitsize="64" regnum="1" type="int"/>
-</feature>'''
+</feature>"""
 
 
 def test_parse_target_xml_recurses_include_and_preserves_target_register_order() -> None:
-    layout = parse_target_xml(BASE_XML, include_loader=lambda path: CORE_XML if path == "core.xml" else None)
+    layout = parse_target_xml(
+        BASE_XML, include_loader=lambda path: CORE_XML if path == "core.xml" else None
+    )
 
     assert isinstance(layout, RegisterLayout)
     assert [spec.name for spec in layout.registers] == ["rax", "rbx", "rip", "eflags"]
@@ -45,7 +47,9 @@ def test_parse_target_xml_rejects_missing_includes_bad_xml_and_invalid_registers
     with pytest.raises(RegisterError, match="bitsize"):
         parse_target_xml(b'<target><feature><reg name="rax" bitsize="0"/></feature></target>')
     with pytest.raises(RegisterError, match="duplicate"):
-        parse_target_xml(b'<target><feature><reg name="rax" bitsize="64"/><reg name="rax" bitsize="64"/></feature></target>')
+        parse_target_xml(
+            b'<target><feature><reg name="rax" bitsize="64"/><reg name="rax" bitsize="64"/></feature></target>'
+        )
 
 
 def test_decode_g_packet_uses_target_endianness_and_named_registers() -> None:
@@ -68,7 +72,9 @@ def test_decode_g_packet_rejects_wrong_length_and_non_hex(blob: bytes) -> None:
 def test_layout_rejects_bad_specs_and_include_cycles() -> None:
     with pytest.raises(RegisterError):
         RegisterSpec("", 64, 0)
-    cycle = b'<target xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include href="loop.xml"/></target>'
+    cycle = (
+        b'<target xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include href="loop.xml"/></target>'
+    )
     with pytest.raises(RegisterError, match="cycle"):
         parse_target_xml(cycle, include_loader=lambda _: cycle)
 
@@ -153,7 +159,7 @@ def test_parse_target_xml_accepts_unbound_xi_prefix_like_qemu() -> None:
         b'<target version="1.0">'
         b'<xi:include href="core.xml"/>'
         b'<feature name="f"><reg name="rip" bitsize="64"/></feature>'
-        b'</target>'
+        b"</target>"
     )
     layout = parse_target_xml(
         xml, include_loader=lambda path: CORE_XML if path == "core.xml" else None
@@ -185,13 +191,11 @@ def test_parse_target_xml_rejects_bad_inputs_and_missing_include() -> None:
     with pytest.raises(RegisterError, match="not found"):
         parse_target_xml(BASE_XML, include_loader=lambda _: None)
     with pytest.raises(RegisterError, match="bitsize"):
-        parse_target_xml(
-            b'<target><feature><reg name="rax"/></feature></target>'
-        )
+        parse_target_xml(b'<target><feature><reg name="rax"/></feature></target>')
     with pytest.raises(RegisterError, match="no registers"):
         parse_target_xml(b"<target><feature/></target>")
     with pytest.raises(RegisterError, match="invalid target XML input"):
-        parse_target_xml(123)  # type: ignore[arg-type]
+        parse_target_xml(123)
 
 
 @pytest.mark.asyncio
@@ -243,7 +247,9 @@ async def test_fetch_layout_rejects_include_cycle_and_missing_nested_href() -> N
     with pytest.raises(RegisterError, match="cycle"):
         await fetch_register_layout(cyclic)
 
-    nested_no_href = b'<target xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include href="a.xml"/></target>'
+    nested_no_href = (
+        b'<target xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include href="a.xml"/></target>'
+    )
     missing_nested = Remote(
         {
             "target.xml": nested_no_href,
@@ -283,13 +289,9 @@ def test_encode_register_value_and_blob_helpers_use_target_byte_order() -> None:
     base = RegisterSet({"rax": 1, "rip": 2, "eflags": 3})
     blob = encode_registers(layout, {"rip": 0x99}, base=base)
     assert blob == (
-        (1).to_bytes(8, "little")
-        + (0x99).to_bytes(8, "little")
-        + (3).to_bytes(4, "little")
+        (1).to_bytes(8, "little") + (0x99).to_bytes(8, "little") + (3).to_bytes(4, "little")
     )
-    assert encode_registers(
-        layout, {"rax": 1, "rip": 0x99, "eflags": 3}
-    ) == blob
+    assert encode_registers(layout, {"rax": 1, "rip": 0x99, "eflags": 3}) == blob
 
     replaced = replace_register_bytes(layout, blob, "rip", 0xAABB)
     assert replaced[8:16] == (0xAABB).to_bytes(8, "little")
@@ -315,9 +317,9 @@ def test_register_encoding_rejects_bad_values_and_missing_registers() -> None:
     with pytest.raises(RegisterError, match="no register"):
         encode_registers(layout, {"nope": 1})
     with pytest.raises(RegisterError, match="string"):
-        encode_registers(layout, {123: 1})  # type: ignore[dict-item]
+        encode_registers(layout, {123: 1})
     with pytest.raises(RegisterError, match="mapping"):
-        encode_registers(layout, [(("rax", 1))])  # type: ignore[arg-type]
+        encode_registers(layout, [(("rax", 1))])
     with pytest.raises(RegisterError, match="length mismatch"):
         replace_register_bytes(layout, b"00", "rax", 1)
 
@@ -331,7 +333,7 @@ def test_parse_target_xml_allows_numeric_character_references() -> None:
 
 def test_parse_target_xml_allows_comment_containing_ampersand() -> None:
     layout = parse_target_xml(
-        b'<target><!-- registers & more -->'
+        b"<target><!-- registers & more -->"
         b'<feature><reg name="rax" bitsize="64"/></feature></target>'
     )
     assert layout.names == ("rax",)
@@ -339,17 +341,15 @@ def test_parse_target_xml_allows_comment_containing_ampersand() -> None:
 
 def test_parse_target_xml_allows_cdata_containing_ampersand_and_lt() -> None:
     layout = parse_target_xml(
-        b'<target><feature>'
+        b"<target><feature>"
         b'<reg name="rax" bitsize="64"><![CDATA[a & b < c]]></reg>'
-        b'</feature></target>'
+        b"</feature></target>"
     )
     assert layout.names == ("rax",)
 
 
 def test_parse_target_xml_allows_gt_in_quoted_attribute() -> None:
-    layout = parse_target_xml(
-        b'<target><feature><reg name="a>b" bitsize="64"/></feature></target>'
-    )
+    layout = parse_target_xml(b'<target><feature><reg name="a>b" bitsize="64"/></feature></target>')
     assert layout.names == ("a>b",)
 
 
@@ -358,7 +358,7 @@ def test_parse_target_xml_normalizes_unbound_xi_prefix_with_quoted_gt() -> None:
         b'<target version="x>y">'
         b'<xi:include href="core.xml"/>'
         b'<feature name="f"><reg name="rip" bitsize="64"/></feature>'
-        b'</target>'
+        b"</target>"
     )
     layout = parse_target_xml(
         xml, include_loader=lambda path: CORE_XML if path == "core.xml" else None

@@ -70,16 +70,12 @@ class RemoteSession:
         while True:
             byte = await self._read_byte()
             if len(packet) + 1 > MAX_PACKET_BYTES:
-                raise RemoteError(
-                    f"RSP packet exceeds {MAX_PACKET_BYTES} byte limit"
-                )
+                raise RemoteError(f"RSP packet exceeds {MAX_PACKET_BYTES} byte limit")
             packet.extend(byte)
             if byte == b"#":
                 checksum = await self._read_byte() + await self._read_byte()
                 if len(packet) + len(checksum) > MAX_PACKET_BYTES:
-                    raise RemoteError(
-                        f"RSP packet exceeds {MAX_PACKET_BYTES} byte limit"
-                    )
+                    raise RemoteError(f"RSP packet exceeds {MAX_PACKET_BYTES} byte limit")
                 packet.extend(checksum)
                 break
         try:
@@ -134,14 +130,10 @@ class RemoteSession:
         if not payload:
             raise ValueError("RSP command must not be empty")
         if len(payload) + 4 > MAX_PACKET_BYTES:
-            raise ValueError(
-                f"outbound RSP packet exceeds {MAX_PACKET_BYTES} byte limit"
-            )
+            raise ValueError(f"outbound RSP packet exceeds {MAX_PACKET_BYTES} byte limit")
         encoded = encode_packet(payload)
         if len(encoded) > MAX_PACKET_BYTES:
-            raise ValueError(
-                f"outbound RSP packet exceeds {MAX_PACKET_BYTES} byte limit"
-            )
+            raise ValueError(f"outbound RSP packet exceeds {MAX_PACKET_BYTES} byte limit")
         effective_timeout: float | None
         if timeout is _DEFAULT_TIMEOUT:
             effective_timeout = self.timeout
@@ -156,7 +148,11 @@ class RemoteSession:
                 raise RemoteError("RSP session is closed")
             try:
                 await self._write(encoded)
-                ack = await self._read_byte() if effective_timeout is None else await asyncio.wait_for(self._read_byte(), effective_timeout)
+                ack = (
+                    await self._read_byte()
+                    if effective_timeout is None
+                    else await asyncio.wait_for(self._read_byte(), effective_timeout)
+                )
                 if ack == b"-":
                     raise RemoteError("target sent negative acknowledgment")
                 if ack not in (b"+", b"$"):

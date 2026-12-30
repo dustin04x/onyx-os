@@ -12,7 +12,7 @@ from baremetal_onyx.symbols import SymbolTable
 from baremetal_onyx.view import SourceLocation
 
 
-def test_line_table_resolves_fixture_function(dwarf_fixture_factory) -> None:
+def test_line_table_resolves_fixture_function(dwarf_fixture_factory) -> None:  # type: ignore[no-untyped-def]
     path = dwarf_fixture_factory("source-v5", dwarf_version=5)
     table = LineTable.from_elf(path)
     symbols = SymbolTable.from_elf(path)
@@ -26,7 +26,7 @@ def test_line_table_resolves_fixture_function(dwarf_fixture_factory) -> None:
     assert len(table) > 0
 
 
-def test_line_table_unknown_address_returns_none(dwarf_fixture_factory) -> None:
+def test_line_table_unknown_address_returns_none(dwarf_fixture_factory) -> None:  # type: ignore[no-untyped-def]
     path = dwarf_fixture_factory("source-v5", dwarf_version=5)
     table = LineTable.from_elf(path)
     assert table.lookup(0) is None

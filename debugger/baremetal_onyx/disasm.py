@@ -42,9 +42,7 @@ class BranchKind(str, Enum):
     TRAP = "trap"
 
 
-_COND_LOOP_MNEMONICS = frozenset(
-    {"loop", "loope", "loopne", "loopz", "loopnz"}
-)
+_COND_LOOP_MNEMONICS = frozenset({"loop", "loope", "loopne", "loopz", "loopnz"})
 _RETURN_MNEMONICS = frozenset(
     {
         "ret",
@@ -151,10 +149,7 @@ class Instruction:
     @property
     def is_indirect(self) -> bool:
         """True for an indirect jump or call (no direct target)."""
-        return (
-            self.kind in (BranchKind.JMP, BranchKind.CALL)
-            and self.direct_target is None
-        )
+        return self.kind in (BranchKind.JMP, BranchKind.CALL) and self.direct_target is None
 
     @property
     def is_terminator(self) -> bool:
@@ -332,28 +327,20 @@ def decode_range(code: bytes | bytearray | memoryview, base: int) -> DecodeResul
 
 
 OriginalByteValue = int | bytes | bytearray | memoryview
-OriginalBytes = (
-    Mapping[int, OriginalByteValue] | Iterable[tuple[int, OriginalByteValue]]
-)
+OriginalBytes = Mapping[int, OriginalByteValue] | Iterable[tuple[int, OriginalByteValue]]
 
 
 def _normalize_original_value(address: int, value: OriginalByteValue) -> bytes:
     if isinstance(value, bool):
-        raise TypeError(
-            f"original bytes for 0x{address:x} must not be a bool"
-        )
+        raise TypeError(f"original bytes for 0x{address:x} must not be a bool")
     if isinstance(value, int):
         if not 0 <= value <= 0xFF:
-            raise ValueError(
-                f"original byte value for 0x{address:x} is out of range: {value}"
-            )
+            raise ValueError(f"original byte value for 0x{address:x} is out of range: {value}")
         return bytes((value,))
     if isinstance(value, bytes | bytearray | memoryview):
         data = bytes(value)
         if not data:
-            raise ValueError(
-                f"original bytes for 0x{address:x} must not be empty"
-            )
+            raise ValueError(f"original bytes for 0x{address:x} must not be empty")
         return data
     raise TypeError(
         "original bytes must be int, bytes, bytearray, or memoryview; "
@@ -386,9 +373,7 @@ def overlay_original_bytes(
     entries: list[tuple[int, bytes]] = []
     for address, value in raw_items:
         if not isinstance(address, int) or isinstance(address, bool):
-            raise TypeError(
-                f"overlay address must be an int, got {type(address).__name__}"
-            )
+            raise TypeError(f"overlay address must be an int, got {type(address).__name__}")
         entries.append((address, _normalize_original_value(address, value)))
 
     entries.sort(key=lambda item: item[0])
@@ -519,11 +504,7 @@ def _build_lines(
         return (), None
 
     start = 0 if before is None else max(0, current_index - before)
-    stop = (
-        len(instructions)
-        if after is None
-        else min(len(instructions), current_index + after + 1)
-    )
+    stop = len(instructions) if after is None else min(len(instructions), current_index + after + 1)
 
     lines: list[DisasmLine] = []
     for index in range(start, stop):
@@ -613,11 +594,7 @@ def build_disasm_view(
         raise ValueError("after must be >= 0 or None")
 
     breakpoint_set = frozenset(int(address) for address in breakpoints)
-    overlaid = (
-        overlay_original_bytes(raw, base, originals)
-        if originals is not None
-        else raw
-    )
+    overlaid = overlay_original_bytes(raw, base, originals) if originals is not None else raw
     end = base + len(raw)
     symbol = symbols.containing(current) if symbols is not None else None
 
@@ -758,11 +735,7 @@ def build_disasm_view(
             f"0x{base:x}); decoding from requested address 0x{current:x} with "
             "earlier context unverified"
         )
-    elif (
-        window_start is not None
-        and base <= int(window_start) <= current
-        and current < end
-    ):
+    elif window_start is not None and base <= int(window_start) <= current and current < end:
         start_address = int(window_start)
         anchor_address = start_address
         anchor_kind = "window"
@@ -838,8 +811,7 @@ def build_disasm_view(
     else:
         notes.insert(
             0,
-            f"requested address 0x{current:x} is not a decoded instruction "
-            "boundary",
+            f"requested address 0x{current:x} is not a decoded instruction " "boundary",
         )
 
     fallback = decode_range(

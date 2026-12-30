@@ -139,4 +139,4 @@ def test_stop_reason_is_frozen_and_equality_works() -> None:
     assert first.kind.value == "breakpoint"
     assert first.fields == {}
     with pytest.raises(AttributeError):
-        first.kind = StopReasonKind.SIGNAL  # type: ignore[misc]
+        first.kind = StopReasonKind.SIGNAL

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-DWARF_FIXTURE_SOURCE = r'''
+DWARF_FIXTURE_SOURCE = r"""
 #include <stdint.h>
 
 struct Point {
@@ -53,11 +53,11 @@ int main(void)
 {
     return compute(5, 7);
 }
-'''
+"""
 
 
 @pytest.fixture(scope="session")
-def dwarf_fixture_factory(tmp_path_factory: pytest.TempPathFactory):
+def dwarf_fixture_factory(tmp_path_factory: pytest.TempPathFactory):  # type: ignore[no-untyped-def]
     """Compile the DWARF fixture ELF once per requested variant."""
     base = tmp_path_factory.mktemp("dwarf-fixture")
     source = base / "fixture.c"

@@ -63,9 +63,7 @@ class OnyxApp(App[None]):
         Binding("pagedown", "memory_scroll(1)", "Memory down", show=False),
     ]
 
-    def __init__(
-        self, controller: ControllerProtocol, *, auto_connect: bool = True
-    ) -> None:
+    def __init__(self, controller: ControllerProtocol, *, auto_connect: bool = True) -> None:
         super().__init__()
         self.controller = controller
         self.auto_connect = auto_connect
@@ -154,11 +152,9 @@ class OnyxApp(App[None]):
             panel = self.query_one(f"#{panel_id}")
             panel.display = (not narrow) or index == self.active_panel
         self.query_one("#disassembly-column", Vertical).display = (
-            (not narrow) or self.active_panel == 1
-        )
-        self.query_one("#side-column", Vertical).display = (
-            (not narrow) or self.active_panel != 1
-        )
+            not narrow
+        ) or self.active_panel == 1
+        self.query_one("#side-column", Vertical).display = (not narrow) or self.active_panel != 1
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         state = self.controller.snapshot.state
@@ -270,11 +266,7 @@ class OnyxApp(App[None]):
         """Scroll the memory dump one full view up/down at the current base."""
         snapshot = self.controller.snapshot
         memory = snapshot.memory
-        if (
-            snapshot.state is not DebuggerState.STOPPED
-            or memory is None
-            or memory.data is None
-        ):
+        if snapshot.state is not DebuggerState.STOPPED or memory is None or memory.data is None:
             return
         step = len(memory.data)
         new_base = max(0, (memory.base or 0) + delta * step)

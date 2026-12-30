@@ -29,7 +29,7 @@ HIGHER_HALF_BASE = 0xFFFFFFFF80000000
 
 
 @pytest.fixture(scope="module")
-def booted_target():
+def booted_target():  # type: ignore[no-untyped-def]
     assert KERNEL_ELF.is_file(), f"kernel ELF not found: {KERNEL_ELF}"
     with QemuHarness(marker="workload started") as instance:
         yield instance
@@ -48,9 +48,7 @@ def elf_bytes_at(address: int, length: int) -> bytes:
                 data = stream.read(length)
                 assert len(data) == length
                 return data
-    raise AssertionError(
-        f"ELF range 0x{address:x}+{length} is not backed by file bytes"
-    )
+    raise AssertionError(f"ELF range 0x{address:x}+{length} is not backed by file bytes")
 
 
 def elf_symbol_address(name: str) -> tuple[int, int]:
@@ -72,7 +70,7 @@ def register_value(snapshot: UiSnapshot, name: str) -> int:
     raise AssertionError(f"register {name} missing from snapshot")
 
 
-async def wait_for(
+async def wait_for(  # type: ignore[no-untyped-def]
     predicate,
     *,
     timeout: float = 8.0,
@@ -128,7 +126,7 @@ class WaitForState:
 
 
 class WaitForValue:
-    def __init__(self, getter, predicate) -> None:
+    def __init__(self, getter, predicate) -> None:  # type: ignore[no-untyped-def]
         self.getter = getter
         self.predicate = predicate
         self.result = None
@@ -141,18 +139,16 @@ class WaitForValue:
         return False
 
 
-def rendered_text(widget) -> str:
+def rendered_text(widget) -> str:  # type: ignore[no-untyped-def]
     renderable = widget.render()
     return renderable.plain if hasattr(renderable, "plain") else str(renderable)
 
 
 @pytest.mark.asyncio
-async def test_attach_decodes_registers_and_matches_memory_to_elf(
+async def test_attach_decodes_registers_and_matches_memory_to_elf(  # type: ignore[no-untyped-def]
     booted_target,
 ) -> None:
-    target = await Target.connect(
-        booted_target.host, booted_target.port, timeout=5.0
-    )
+    target = await Target.connect(booted_target.host, booted_target.port, timeout=5.0)
     try:
         assert target.state is TargetState.STOPPED
         registers = target.registers
@@ -180,16 +176,14 @@ async def test_attach_decodes_registers_and_matches_memory_to_elf(
 
 
 @pytest.mark.asyncio
-async def test_live_breakpoint_continue_step_rehit_remove_and_pause(
+async def test_live_breakpoint_continue_step_rehit_remove_and_pause(  # type: ignore[no-untyped-def]
     booted_target,
 ) -> None:
     symbols = SymbolTable.from_elf(KERNEL_ELF)
     test_function = symbols.lookup_name("test_function")
     assert test_function is not None
 
-    controller = Controller(
-        str(KERNEL_ELF), booted_target.host, booted_target.port, timeout=5.0
-    )
+    controller = Controller(str(KERNEL_ELF), booted_target.host, booted_target.port, timeout=5.0)
     await controller.connect()
     try:
         attach = controller.snapshot
@@ -204,9 +198,7 @@ async def test_live_breakpoint_continue_step_rehit_remove_and_pause(
         await controller.toggle_breakpoint(test_function.address)
         breakpoint_snapshot = controller.snapshot
         assert breakpoint_snapshot.disasm is not None
-        flagged = [
-            line for line in breakpoint_snapshot.disasm.lines if line.is_breakpoint
-        ]
+        flagged = [line for line in breakpoint_snapshot.disasm.lines if line.is_breakpoint]
         assert [line.address for line in flagged] == [test_function.address]
         assert flagged[0].raw == elf_bytes_at(test_function.address, len(flagged[0].raw))
 
@@ -224,9 +216,7 @@ async def test_live_breakpoint_continue_step_rehit_remove_and_pause(
         assert stopped.disasm.rip_address == test_function.address
         current = [line for line in stopped.disasm.lines if line.is_current]
         assert len(current) == 1 and current[0].address == test_function.address
-        assert current[0].raw == elf_bytes_at(
-            test_function.address, len(current[0].raw)
-        )
+        assert current[0].raw == elf_bytes_at(test_function.address, len(current[0].raw))
         first_instruction_size = len(current[0].raw)
 
         await controller.step()
@@ -257,9 +247,7 @@ async def test_live_breakpoint_continue_step_rehit_remove_and_pause(
         assert not any(line.is_breakpoint for line in removed.disasm.lines)
 
         await controller.continue_()
-        await wait_for(
-            WaitForState(controller, DebuggerState.RUNNING), what="running state"
-        )
+        await wait_for(WaitForState(controller, DebuggerState.RUNNING), what="running state")
         await asyncio.sleep(0.1)
         assert controller.snapshot.state is DebuggerState.RUNNING
 
@@ -273,16 +261,14 @@ async def test_live_breakpoint_continue_step_rehit_remove_and_pause(
 
 
 @pytest.mark.asyncio
-async def test_detach_from_stopped_and_running_then_reconnect_without_stale_breakpoints(
+async def test_detach_from_stopped_and_running_then_reconnect_without_stale_breakpoints(  # type: ignore[no-untyped-def]
     booted_target,
 ) -> None:
     symbols = SymbolTable.from_elf(KERNEL_ELF)
     test_function = symbols.lookup_name("test_function")
     assert test_function is not None
 
-    controller = Controller(
-        str(KERNEL_ELF), booted_target.host, booted_target.port, timeout=5.0
-    )
+    controller = Controller(str(KERNEL_ELF), booted_target.host, booted_target.port, timeout=5.0)
     await controller.connect()
     try:
         # Detach from STOPPED with an active breakpoint.
@@ -299,9 +285,7 @@ async def test_detach_from_stopped_and_running_then_reconnect_without_stale_brea
         if attached.disasm is not None:
             assert not any(line.is_breakpoint for line in attached.disasm.lines)
         await controller.continue_()
-        await wait_for(
-            WaitForState(controller, DebuggerState.RUNNING), what="running state"
-        )
+        await wait_for(WaitForState(controller, DebuggerState.RUNNING), what="running state")
         await asyncio.sleep(0.1)
         assert controller.snapshot.state is DebuggerState.RUNNING
         await controller.pause()
@@ -320,19 +304,15 @@ async def test_detach_from_stopped_and_running_then_reconnect_without_stale_brea
         assert controller.snapshot.state is DebuggerState.STOPPED
         assert register_value(controller.snapshot, "RIP") >= HIGHER_HALF_BASE
         if controller.snapshot.disasm is not None:
-            assert not any(
-                line.is_breakpoint for line in controller.snapshot.disasm.lines
-            )
+            assert not any(line.is_breakpoint for line in controller.snapshot.disasm.lines)
         await controller.disconnect()
     finally:
         await controller.shutdown()
 
 
 @pytest.mark.asyncio
-async def test_abrupt_socket_drop_does_not_wedge_qemu_stub(booted_target) -> None:
-    reader, writer = await asyncio.open_connection(
-        booted_target.host, booted_target.port
-    )
+async def test_abrupt_socket_drop_does_not_wedge_qemu_stub(booted_target) -> None:  # type: ignore[no-untyped-def]
+    reader, writer = await asyncio.open_connection(booted_target.host, booted_target.port)
     try:
         writer.write(b"$?#3f")
         await writer.drain()
@@ -344,9 +324,7 @@ async def test_abrupt_socket_drop_does_not_wedge_qemu_stub(booted_target) -> Non
     finally:
         writer.close()
 
-    controller = Controller(
-        str(KERNEL_ELF), booted_target.host, booted_target.port, timeout=5.0
-    )
+    controller = Controller(str(KERNEL_ELF), booted_target.host, booted_target.port, timeout=5.0)
     await controller.connect()
     try:
         snapshot = controller.snapshot
@@ -357,17 +335,16 @@ async def test_abrupt_socket_drop_does_not_wedge_qemu_stub(booted_target) -> Non
     finally:
         await controller.shutdown()
 
+
 @pytest.mark.asyncio
-async def test_live_memory_and_register_writes_restore_and_dwarf_variables(
+async def test_live_memory_and_register_writes_restore_and_dwarf_variables(  # type: ignore[no-untyped-def]
     booted_target,
 ) -> None:
     sink_address, sink_size = elf_symbol_address("workload_sink")
     counter_address, counter_size = elf_symbol_address("workload_counter")
     assert sink_size == 4 and counter_size == 8
 
-    target = await Target.connect(
-        booted_target.host, booted_target.port, timeout=5.0
-    )
+    target = await Target.connect(booted_target.host, booted_target.port, timeout=5.0)
     try:
         original_sink = await target.read_memory(sink_address, sink_size)
         marker_sink = bytes(byte ^ 0xFF for byte in original_sink)
@@ -411,9 +388,7 @@ async def test_live_memory_and_register_writes_restore_and_dwarf_variables(
         dwarf = DwarfInfo.from_elf(KERNEL_ELF)
         live_registers = target.registers
         assert live_registers is not None
-        evaluated = await dwarf.inspect_at(
-            live_registers.rip, live_registers, target.read_memory
-        )
+        evaluated = await dwarf.inspect_at(live_registers.rip, live_registers, target.read_memory)
         by_name = {variable.name: variable for variable in evaluated}
 
         sink = by_name["workload_sink"]
@@ -422,24 +397,20 @@ async def test_live_memory_and_register_writes_restore_and_dwarf_variables(
         assert sink.byte_size == sink_size
         assert sink.scope == "global"
         assert sink.value is not None
-        assert int(sink.value) == int.from_bytes(
-            original_sink, "little", signed=True
-        )
+        assert int(sink.value) == int.from_bytes(original_sink, "little", signed=True)
 
         counter = by_name["workload_counter"]
         assert counter.error is None
         assert counter.address == counter_address
         assert counter.byte_size == counter_size
         assert counter.value is not None
-        assert int(counter.value) == int.from_bytes(
-            original_counter, "little", signed=False
-        )
+        assert int(counter.value) == int.from_bytes(original_counter, "little", signed=False)
     finally:
         await target.detach()
 
 
 @pytest.mark.asyncio
-async def test_live_controller_writes_watchpoint_and_variable_snapshot(
+async def test_live_controller_writes_watchpoint_and_variable_snapshot(  # type: ignore[no-untyped-def]
     booted_target,
 ) -> None:
     sink_address, sink_size = elf_symbol_address("workload_sink")
@@ -447,9 +418,7 @@ async def test_live_controller_writes_watchpoint_and_variable_snapshot(
     counter_address, counter_size = elf_symbol_address("workload_counter")
     assert counter_size == 8
 
-    controller = Controller(
-        str(KERNEL_ELF), booted_target.host, booted_target.port, timeout=5.0
-    )
+    controller = Controller(str(KERNEL_ELF), booted_target.host, booted_target.port, timeout=5.0)
     await controller.connect()
     memory_restored = False
     register_restored = False
@@ -459,57 +428,33 @@ async def test_live_controller_writes_watchpoint_and_variable_snapshot(
         snapshot = controller.snapshot
         assert snapshot.state is DebuggerState.STOPPED
         assert snapshot.variables_error is None
-        sink_row = next(
-            row for row in snapshot.variables if row.name == "workload_sink"
-        )
+        sink_row = next(row for row in snapshot.variables if row.name == "workload_sink")
         assert sink_row.error is None
         assert sink_row.address == sink_address
         assert sink_row.byte_size == sink_size
         assert sink_row.value is not None
-        original_sink = int(sink_row.value).to_bytes(
-            sink_size, "little", signed=True
-        )
+        original_sink = int(sink_row.value).to_bytes(sink_size, "little", signed=True)
         marker_sink = bytes(byte ^ 0x3C for byte in original_sink)
         assert marker_sink != original_sink
 
         await controller.write_memory(sink_address, marker_sink)
-        assert controller.snapshot.status == (
-            f"wrote {sink_size} bytes at 0x{sink_address:x}"
-        )
-        sink_row = next(
-            row
-            for row in controller.snapshot.variables
-            if row.name == "workload_sink"
-        )
-        assert sink_row.value == str(
-            int.from_bytes(marker_sink, "little", signed=True)
-        )
+        assert controller.snapshot.status == (f"wrote {sink_size} bytes at 0x{sink_address:x}")
+        sink_row = next(row for row in controller.snapshot.variables if row.name == "workload_sink")
+        assert sink_row.value == str(int.from_bytes(marker_sink, "little", signed=True))
         await controller.write_memory(sink_address, original_sink)
         memory_restored = True
-        assert controller.snapshot.status == (
-            f"wrote {sink_size} bytes at 0x{sink_address:x}"
-        )
-        sink_row = next(
-            row
-            for row in controller.snapshot.variables
-            if row.name == "workload_sink"
-        )
-        assert sink_row.value == str(
-            int.from_bytes(original_sink, "little", signed=True)
-        )
+        assert controller.snapshot.status == (f"wrote {sink_size} bytes at 0x{sink_address:x}")
+        sink_row = next(row for row in controller.snapshot.variables if row.name == "workload_sink")
+        assert sink_row.value == str(int.from_bytes(original_sink, "little", signed=True))
 
         original_rax = register_value(controller.snapshot, "RAX")
         marker_rax = original_rax ^ 0x0F0F0F0F0F0F0F0F
         await controller.write_register("rax", marker_rax)
-        assert controller.snapshot.status == (
-            f"wrote register rax = 0x{marker_rax:x}"
-        )
+        assert controller.snapshot.status == (f"wrote register rax = 0x{marker_rax:x}")
         assert register_value(controller.snapshot, "RAX") == marker_rax
         await controller.write_register("rax", original_rax)
         register_restored = True
-        assert controller.snapshot.status == (
-            f"wrote register rax = 0x{original_rax:x}"
-        )
+        assert controller.snapshot.status == (f"wrote register rax = 0x{original_rax:x}")
         assert register_value(controller.snapshot, "RAX") == original_rax
 
         await controller.toggle_watchpoint(sink_address, "write", sink_size)
@@ -517,9 +462,9 @@ async def test_live_controller_writes_watchpoint_and_variable_snapshot(
         assert snapshot.status == (
             f"watchpoint set: write at 0x{sink_address:x} ({sink_size} bytes)"
         )
-        assert [
-            (row.address, row.kind, row.length) for row in snapshot.watchpoints
-        ] == [(sink_address, "write", sink_size)]
+        assert [(row.address, row.kind, row.length) for row in snapshot.watchpoints] == [
+            (sink_address, "write", sink_size)
+        ]
 
         await controller.continue_()
         stopped = await wait_for(
@@ -527,29 +472,19 @@ async def test_live_controller_writes_watchpoint_and_variable_snapshot(
             what="hardware watchpoint stop",
         )
         assert stopped.state is DebuggerState.STOPPED
-        assert stopped.status == (
-            f"SIGTRAP watchpoint at 0x{sink_address:x}"
-        )
-        assert [
-            (row.address, row.kind, row.length) for row in stopped.watchpoints
-        ] == [(sink_address, "write", sink_size)]
-        counter_row = next(
-            row for row in stopped.variables if row.name == "workload_counter"
-        )
+        assert stopped.status == (f"SIGTRAP watchpoint at 0x{sink_address:x}")
+        assert [(row.address, row.kind, row.length) for row in stopped.watchpoints] == [
+            (sink_address, "write", sink_size)
+        ]
+        counter_row = next(row for row in stopped.variables if row.name == "workload_counter")
         assert counter_row.error is None
         assert counter_row.value is not None
         assert counter_address == counter_row.address
-        live_counter = await controller._target.read_memory(
-            counter_address, counter_size
-        )
-        assert int(counter_row.value) == int.from_bytes(
-            live_counter, "little", signed=False
-        )
+        live_counter = await controller._target.read_memory(counter_address, counter_size)
+        assert int(counter_row.value) == int.from_bytes(live_counter, "little", signed=False)
 
         await controller.toggle_watchpoint(sink_address, "write", sink_size)
-        assert controller.snapshot.status == (
-            f"watchpoint removed: write at 0x{sink_address:x}"
-        )
+        assert controller.snapshot.status == (f"watchpoint removed: write at 0x{sink_address:x}")
         assert controller.snapshot.watchpoints == ()
     finally:
         try:
@@ -558,16 +493,14 @@ async def test_live_controller_writes_watchpoint_and_variable_snapshot(
                     await controller.write_memory(sink_address, original_sink)
                 if not register_restored and original_rax is not None:
                     await controller.write_register("rax", original_rax)
-                if any(
-                    row.address == sink_address for row in controller.snapshot.watchpoints
-                ):
+                if any(row.address == sink_address for row in controller.snapshot.watchpoints):
                     await controller.remove_watchpoint(sink_address, "write")
         finally:
             await controller.shutdown()
 
 
 @pytest.mark.asyncio
-async def test_live_textual_pilot_breakpoint_continue_and_step(
+async def test_live_textual_pilot_breakpoint_continue_and_step(  # type: ignore[no-untyped-def]
     booted_target,
 ) -> None:
     symbols = SymbolTable.from_elf(KERNEL_ELF)
@@ -575,14 +508,10 @@ async def test_live_textual_pilot_breakpoint_continue_and_step(
     assert test_function is not None
     assert test_function.name == "test_function"
 
-    controller = Controller(
-        str(KERNEL_ELF), booted_target.host, booted_target.port, timeout=5.0
-    )
+    controller = Controller(str(KERNEL_ELF), booted_target.host, booted_target.port, timeout=5.0)
     app = OnyxApp(controller)
     async with app.run_test(size=(140, 45)) as pilot:
-        await wait_for(
-            WaitForState(controller, DebuggerState.STOPPED), what="app auto-connect"
-        )
+        await wait_for(WaitForState(controller, DebuggerState.STOPPED), what="app auto-connect")
         await pilot.pause()
         header_text = rendered_text(app.query_one("#header"))
         assert "STOPPED" in header_text
@@ -599,7 +528,9 @@ async def test_live_textual_pilot_breakpoint_continue_and_step(
             WaitForValue(
                 lambda: any(
                     line.is_breakpoint and line.address == test_function.address
-                    for line in (controller.snapshot.disasm.lines if controller.snapshot.disasm else ())
+                    for line in (
+                        controller.snapshot.disasm.lines if controller.snapshot.disasm else ()
+                    )
                 ),
                 bool,
             ),

@@ -104,14 +104,14 @@ class QemuHarness:
         self.qemu_binary = qemu_binary or shutil.which("qemu-system-x86_64") or "qemu-system-x86_64"
         self.accel = accel
         self.boot_timeout = boot_timeout
-        self.work_dir = Path(work_dir) if work_dir is not None else REPO_ROOT / "build" / "test-logs"
+        self.work_dir = (
+            Path(work_dir) if work_dir is not None else REPO_ROOT / "build" / "test-logs"
+        )
         self.instance: QemuInstance | None = None
 
     def _validate(self) -> None:
         if not self.iso.is_file():
-            raise QemuStartError(
-                f"ISO not found: {self.iso}. Build it first with `make iso`."
-            )
+            raise QemuStartError(f"ISO not found: {self.iso}. Build it first with `make iso`.")
         if shutil.which(self.qemu_binary) is None and not Path(self.qemu_binary).is_file():
             raise QemuStartError(
                 f"QEMU binary not found: {self.qemu_binary}. Install qemu-system-x86_64."
@@ -120,17 +120,27 @@ class QemuHarness:
     def _command(self, port: int, serial_log: Path) -> list[str]:
         return [
             self.qemu_binary,
-            "-M", "q35",
-            "-m", "128M",
-            "-accel", self.accel,
-            "-display", "none",
-            "-monitor", "none",
-            "-nic", "none",
+            "-M",
+            "q35",
+            "-m",
+            "128M",
+            "-accel",
+            self.accel,
+            "-display",
+            "none",
+            "-monitor",
+            "none",
+            "-nic",
+            "none",
             "-no-reboot",
-            "-boot", "d",
-            "-cdrom", str(self.iso),
-            "-serial", f"file:{serial_log}",
-            "-gdb", f"tcp:127.0.0.1:{port}",
+            "-boot",
+            "d",
+            "-cdrom",
+            str(self.iso),
+            "-serial",
+            f"file:{serial_log}",
+            "-gdb",
+            f"tcp:127.0.0.1:{port}",
         ]
 
     def _wait_for_marker(self, instance: QemuInstance) -> None:

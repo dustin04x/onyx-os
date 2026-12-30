@@ -66,19 +66,13 @@ def test_format_variable_covers_values_errors_and_control_characters() -> None:
     assert "= -5" in text
     assert "@ 0x1234" in text
 
-    error = format_variable(
-        VariableRow("x", "int", "global", error="bad\x07location")
-    ).plain
+    error = format_variable(VariableRow("x", "int", "global", error="bad\x07location")).plain
     assert "<error: bad\\x07location>" in error
-    assert "= <unavailable>" in format_variable(
-        VariableRow("x", "int", "local")
-    ).plain
+    assert "= <unavailable>" in format_variable(VariableRow("x", "int", "local")).plain
 
 
 def test_format_watchpoint_sanitizes_kind_and_prints_address_and_length() -> None:
-    text = format_watchpoint(
-        WatchpointRow(0x401020, "wr\x1bite", 4)
-    ).plain
+    text = format_watchpoint(WatchpointRow(0x401020, "wr\x1bite", 4)).plain
     assert "wr\\x1bite" in text
     assert "0x0000000000401020" in text
     assert "4 byte(s)" in text

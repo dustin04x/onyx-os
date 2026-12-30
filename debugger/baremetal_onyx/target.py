@@ -63,9 +63,7 @@ _STOP_WATCHPOINT_FIELDS = (
 )
 
 
-def _coalesce_ranges(
-    ranges: list[tuple[int, int]], capacity: int
-) -> list[tuple[int, int]]:
+def _coalesce_ranges(ranges: list[tuple[int, int]], capacity: int) -> list[tuple[int, int]]:
     """Coalesce validated ranges into chunks bounded by ``capacity`` bytes.
 
     Overlapping or adjacent ranges merge into one chunk; a disjoint range is
@@ -170,15 +168,11 @@ class Target:
                 if target.packet_size < 1:
                     raise TargetError("invalid zero PacketSize in qSupported reply")
             target.features = frozenset(
-                item.decode("ascii", errors="replace")
-                for item in supported.split(b";")
-                if item
+                item.decode("ascii", errors="replace") for item in supported.split(b";") if item
             )
             if b"qXfer:features:read+" not in supported.split(b";"):
                 raise TargetError("target does not support qXfer:features:read")
-            target.layout = await fetch_register_layout(
-                remote, packet_size=target.packet_size
-            )
+            target.layout = await fetch_register_layout(remote, packet_size=target.packet_size)
             await target.refresh_registers()
             target.state = TargetState.STOPPED
             return target
@@ -235,7 +229,9 @@ class Target:
         if response == b"OK":
             return
         if response.startswith(b"E"):
-            raise TargetError(f"target rejected {command[:1].decode('ascii', 'replace')} request: {response.decode('ascii', 'replace')}")
+            raise TargetError(
+                f"target rejected {command[:1].decode('ascii', 'replace')} request: {response.decode('ascii', 'replace')}"
+            )
         raise TargetError(f"unexpected target response to {command[:1]!r}: {response!r}")
 
     async def refresh_registers(self) -> RegisterSet:
@@ -349,26 +345,18 @@ class Target:
             remaining = len(payload) - offset
             prefix = f"M{cursor:x},".encode("ascii")
             # command = prefix + "<count-hex>:<2*count hex>" plus framing room.
-            max_count = (
-                self.packet_size - len(prefix) - len(f"{remaining:x}") - 1
-            ) // 2
+            max_count = (self.packet_size - len(prefix) - len(f"{remaining:x}") - 1) // 2
             if max_count < 1:
                 raise TargetError("PacketSize too small for a memory-write request")
             count = min(remaining, max_count)
             chunk = payload[offset : offset + count]
-            command = (
-                prefix
-                + f"{count:x}:".encode("ascii")
-                + encode_hex(chunk)
-            )
+            command = prefix + f"{count:x}:".encode("ascii") + encode_hex(chunk)
             if len(command) > self.packet_size:
                 raise TargetError("PacketSize too small for a memory-write request")
             try:
                 response = await self.remote.request(command)
             except RemoteError as exc:
-                raise TargetError(
-                    f"target memory write failed at 0x{cursor:x}: {exc}"
-                ) from exc
+                raise TargetError(f"target memory write failed at 0x{cursor:x}: {exc}") from exc
             if response != b"OK":
                 if response.startswith(b"E"):
                     raise TargetError(
@@ -401,7 +389,11 @@ class Target:
             raise TargetError(f"target register write failed for {name}: {exc}") from exc
         await self.refresh_registers()
         if self.registers is None or self.registers[name] != value:
-            actual = self.registers[name] if self.registers is not None and name in self.registers else None
+            actual = (
+                self.registers[name]
+                if self.registers is not None and name in self.registers
+                else None
+            )
             actual_text = f"0x{actual:x}" if actual is not None else "unavailable"
             raise TargetError(
                 f"target did not apply register {name} write: expected 0x{value:x}, read back {actual_text}"
@@ -462,9 +454,7 @@ class Target:
         await self._request_ok(f"z0,{address:x},1".encode("ascii"))
         del self._breakpoints[address]
 
-    async def add_watchpoint(
-        self, address: int, kind: str = "write", length: int = 8
-    ) -> None:
+    async def add_watchpoint(self, address: int, kind: str = "write", length: int = 8) -> None:
         """Set an RSP hardware watchpoint (``Z2`` write, ``Z3`` read, ``Z4`` access)."""
         self._require_stopped()
         normalized = normalize_watchpoint_kind(kind)
@@ -479,13 +469,9 @@ class Target:
             return
         code = _WATCHPOINT_CODES[normalized]
         try:
-            await self._request_ok(
-                f"Z{code},{address:x},{length:x}".encode("ascii")
-            )
+            await self._request_ok(f"Z{code},{address:x},{length:x}".encode("ascii"))
         except TargetError as exc:
-            raise TargetError(
-                f"target watchpoint set failed at 0x{address:x}: {exc}"
-            ) from exc
+            raise TargetError(f"target watchpoint set failed at 0x{address:x}: {exc}") from exc
         self._watchpoints[key] = Watchpoint(address, normalized, length)
 
     async def remove_watchpoint(self, address: int, kind: str = "write") -> None:
@@ -597,9 +583,7 @@ class Target:
         Unsupported: ONYX is single-threaded, so thread queries are a stub.
         """
         self._require_connected()
-        raise UnsupportedError(
-            "thread queries are unsupported on this single-threaded target"
-        )
+        raise UnsupportedError("thread queries are unsupported on this single-threaded target")
 
     async def process_info(self) -> dict[str, str]:
         """Query target process information.
@@ -607,9 +591,7 @@ class Target:
         Unsupported: ONYX is single-threaded, so process queries are a stub.
         """
         self._require_connected()
-        raise UnsupportedError(
-            "process queries are unsupported on this single-threaded target"
-        )
+        raise UnsupportedError("process queries are unsupported on this single-threaded target")
 
     async def _wait_for_run_done(self) -> bool:
         """Wait for the active resume request, bounded by the session timeout."""
@@ -656,13 +638,9 @@ class Target:
                         self._breakpoints.pop(address, None)
                 for watchpoint in tuple(self._watchpoints.values()):
                     try:
-                        await self.remove_watchpoint(
-                            watchpoint.address, watchpoint.kind
-                        )
+                        await self.remove_watchpoint(watchpoint.address, watchpoint.kind)
                     except TargetError:
-                        self._watchpoints.pop(
-                            (watchpoint.address, watchpoint.kind), None
-                        )
+                        self._watchpoints.pop((watchpoint.address, watchpoint.kind), None)
                 try:
                     await self._request_ok(b"D")
                 except TargetError:

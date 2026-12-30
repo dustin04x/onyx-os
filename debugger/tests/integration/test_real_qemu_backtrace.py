@@ -23,7 +23,7 @@ KERNEL_ELF = REPO_ROOT / "build" / "kernel.elf"
 
 
 @pytest.fixture(scope="module")
-def booted_target():
+def booted_target():  # type: ignore[no-untyped-def]
     assert KERNEL_ELF.is_file(), f"kernel ELF not found: {KERNEL_ELF}"
     with QemuHarness(marker="workload started") as instance:
         yield instance
@@ -60,7 +60,7 @@ async def _wait_for_stop(
 
 
 @pytest.mark.asyncio
-async def test_live_backtrace_has_current_frame_at_test_function_stop(
+async def test_live_backtrace_has_current_frame_at_test_function_stop(  # type: ignore[no-untyped-def]
     booted_target,
 ) -> None:
     symbols = SymbolTable.from_elf(KERNEL_ELF)
@@ -81,9 +81,7 @@ async def test_live_backtrace_has_current_frame_at_test_function_stop(
         assert attached.backtrace[0].index == 0
         assert attached.backtrace[0].is_current
         assert attached.backtrace[0].unwind_method in {"fp", "cfi"}
-        assert attached.backtrace[0].address == _register_value(
-            attached, "RIP"
-        )
+        assert attached.backtrace[0].address == _register_value(attached, "RIP")
 
         await controller.toggle_breakpoint(test_function.address)
         await controller.continue_()
@@ -103,8 +101,6 @@ async def test_live_backtrace_has_current_frame_at_test_function_stop(
         assert current.function_address == test_function.address
         assert current.unwind_method in {"fp", "cfi"}
         assert current.source is None
-        assert all(
-            frame.unwind_method in {"fp", "cfi"} for frame in stopped.backtrace
-        )
+        assert all(frame.unwind_method in {"fp", "cfi"} for frame in stopped.backtrace)
     finally:
         await controller.shutdown()

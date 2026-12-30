@@ -88,9 +88,7 @@ def _parse_elf_functions(path: Path) -> tuple[Symbol, ...]:
             elf = ELFFile(stream)
             symtab = elf.get_section_by_name(".symtab")
             if symtab is None or not hasattr(symtab, "iter_symbols"):
-                raise SymbolTableError(
-                    f"no .symtab section in {path} (file may be stripped)"
-                )
+                raise SymbolTableError(f"no .symtab section in {path} (file may be stripped)")
 
             symbols: list[Symbol] = []
             for entry in symtab.iter_symbols():
@@ -125,7 +123,6 @@ def _parse_elf_functions(path: Path) -> tuple[Symbol, ...]:
     return tuple(symbols)
 
 
-
 def _parse_elf_objects(path: Path) -> tuple[ObjectSymbolEntry, ...]:
     if not path.exists():
         raise SymbolTableError(f"ELF file not found: {path}")
@@ -137,9 +134,7 @@ def _parse_elf_objects(path: Path) -> tuple[ObjectSymbolEntry, ...]:
             elf = ELFFile(stream)
             symtab = elf.get_section_by_name(".symtab")
             if symtab is None or not hasattr(symtab, "iter_symbols"):
-                raise SymbolTableError(
-                    f"no .symtab section in {path} (file may be stripped)"
-                )
+                raise SymbolTableError(f"no .symtab section in {path} (file may be stripped)")
 
             objects: list[ObjectSymbolEntry] = []
             for entry in symtab.iter_symbols():
@@ -192,9 +187,7 @@ class SymbolTable:
             by_name.setdefault(symbol.name, []).append(symbol)
             by_address.setdefault(symbol.address, []).append(symbol)
         self._by_name = {name: tuple(items) for name, items in by_name.items()}
-        self._by_address = {
-            address: tuple(items) for address, items in by_address.items()
-        }
+        self._by_address = {address: tuple(items) for address, items in by_address.items()}
 
     @classmethod
     def from_elf(cls, path: str | os.PathLike[str]) -> SymbolTable:

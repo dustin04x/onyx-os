@@ -39,7 +39,7 @@ FIXTURE_GLOBALS = {
 }
 
 
-def elf_reader(path: Path):
+def elf_reader(path: Path):  # type: ignore[no-untyped-def]
     """Return an async reader backed by the ELF's file-backed load segments."""
     stream = BytesIO(path.read_bytes())
     elf = ELFFile(stream)
@@ -84,7 +84,7 @@ def signed32(value: int) -> int:
 
 @pytest.mark.parametrize(("name", "version"), [("v4", 4), ("v5", 5)])
 @pytest.mark.asyncio
-async def test_dwarf_parses_globals_and_formats_fixture_values(
+async def test_dwarf_parses_globals_and_formats_fixture_values(  # type: ignore[no-untyped-def]
     dwarf_fixture_factory, name: str, version: int
 ) -> None:
     path = dwarf_fixture_factory(name, dwarf_version=version)
@@ -93,8 +93,7 @@ async def test_dwarf_parses_globals_and_formats_fixture_values(
     read = elf_reader(path)
 
     evaluated = {
-        item.name: item
-        for item in await info.inspect_at(0, {}, read, include_globals=True)
+        item.name: item for item in await info.inspect_at(0, {}, read, include_globals=True)
     }
     for variable_name, expected in FIXTURE_GLOBALS.items():
         row = evaluated[variable_name]
@@ -117,14 +116,12 @@ async def test_dwarf_parses_globals_and_formats_fixture_values(
 
 @pytest.mark.parametrize(("name", "version"), [("v4", 4), ("v5", 5)])
 @pytest.mark.asyncio
-async def test_dwarf_locals_use_lexical_scope_cfi_and_frame_base(
+async def test_dwarf_locals_use_lexical_scope_cfi_and_frame_base(  # type: ignore[no-untyped-def]
     dwarf_fixture_factory, name: str, version: int
 ) -> None:
     path = dwarf_fixture_factory(name, dwarf_version=version)
     info = DwarfInfo.from_elf(path)
-    function = next(
-        function for function in info._functions if function.name == "compute"
-    )
+    function = next(function for function in info._functions if function.name == "compute")
     entry_pc = function.ranges[0][0]
     inner = next(variable for variable in function.variables if variable.name == "inner")
     assert inner.range_filters
@@ -140,22 +137,15 @@ async def test_dwarf_locals_use_lexical_scope_cfi_and_frame_base(
     assert info.find_variable("g_signed", entry_pc) is not None
     assert info.find_variable("g_signed", entry_pc, include_globals=False) is None
 
-    entry_names = [
-        variable.name
-        for variable in info.variables_at(entry_pc, include_globals=False)
-    ]
+    entry_names = [variable.name for variable in info.variables_at(entry_pc, include_globals=False)]
     assert "inner" not in entry_names
     inside_names = [
-        variable.name
-        for variable in info.variables_at(pc_inside, include_globals=False)
+        variable.name for variable in info.variables_at(pc_inside, include_globals=False)
     ]
     assert inside_names == ["a", "b", "local", "arr", "inner"]
 
     assert info.compute_cfa(entry_pc, {"rsp": 0x7000}) == 0x7008
-    assert (
-        info.compute_cfa(pc_inside, {"rbp": 0x7000, "rsp": 0x6F00})
-        == 0x7010
-    )
+    assert info.compute_cfa(pc_inside, {"rbp": 0x7000, "rsp": 0x6F00}) == 0x7010
     with pytest.raises(DwarfError, match="rbp"):
         info.compute_cfa(pc_inside, {"rsp": 0x6F00})
     with pytest.raises(DwarfError, match="no CFI"):
@@ -172,9 +162,7 @@ async def test_dwarf_locals_use_lexical_scope_cfi_and_frame_base(
     registers = {"rbp": 0x7000, "rsp": 0x6F00, "rip": pc_inside}
     evaluated = {
         item.name: item
-        for item in await info.inspect_at(
-            pc_inside, registers, stack_reader, include_globals=False
-        )
+        for item in await info.inspect_at(pc_inside, registers, stack_reader, include_globals=False)
     }
     for variable_name in ("a", "b", "local", "inner"):
         row = evaluated[variable_name]
@@ -200,7 +188,7 @@ async def test_dwarf_locals_use_lexical_scope_cfi_and_frame_base(
 
 
 @pytest.mark.asyncio
-async def test_compute_cfa_handles_unsupported_rows(
+async def test_compute_cfa_handles_unsupported_rows(  # type: ignore[no-untyped-def]
     dwarf_fixture_factory,
 ) -> None:
     path = dwarf_fixture_factory("v5")
@@ -234,50 +222,30 @@ async def test_compute_cfa_handles_unsupported_rows(
 
 @pytest.mark.asyncio
 async def test_evaluate_expression_location_forms() -> None:
-    assert (
-        await evaluate_expression(
-            ops(("DW_OP_addr", 0x1234)), registers={}
-        )
-    ).value == 0x1234
+    assert (await evaluate_expression(ops(("DW_OP_addr", 0x1234)), registers={})).value == 0x1234
 
-    result = await evaluate_expression(
-        ops(("DW_OP_reg5", ())), registers={"rdi": 0x55}
-    )
+    result = await evaluate_expression(ops(("DW_OP_reg5", ())), registers={"rdi": 0x55})
     assert result.kind == "register" and result.value == 0x55
-    result = await evaluate_expression(
-        ops(("DW_OP_regx", 7)), registers={"RSP": 0x8000}
-    )
+    result = await evaluate_expression(ops(("DW_OP_regx", 7)), registers={"RSP": 0x8000})
     assert result.kind == "register" and result.value == 0x8000
     with pytest.raises(DwarfError, match="trailing"):
-        await evaluate_expression(
-            ops(("DW_OP_reg5", ()), ("DW_OP_nop", ())), registers={"rdi": 1}
-        )
+        await evaluate_expression(ops(("DW_OP_reg5", ()), ("DW_OP_nop", ())), registers={"rdi": 1})
     with pytest.raises(DwarfError, match="unsupported DWARF register"):
         await evaluate_expression(ops(("DW_OP_reg99", ())), registers={})
     with pytest.raises(DwarfError, match="unavailable"):
         await evaluate_expression(ops(("DW_OP_reg5", ())), registers={})
 
-    result = await evaluate_expression(
-        ops(("DW_OP_breg5", 16)), registers={"rdi": 0x100}
-    )
+    result = await evaluate_expression(ops(("DW_OP_breg5", 16)), registers={"rdi": 0x100})
     assert result.kind == "address" and result.address == 0x110
-    result = await evaluate_expression(
-        ops(("DW_OP_bregx", (7, -8))), registers={"rsp": 0x8000}
-    )
+    result = await evaluate_expression(ops(("DW_OP_bregx", (7, -8))), registers={"rsp": 0x8000})
     assert result.address == 0x7FF8
     with pytest.raises(DwarfError, match="missing operands"):
-        await evaluate_expression(
-            ops(("DW_OP_bregx", (7,))), registers={"rsp": 0x8000}
-        )
+        await evaluate_expression(ops(("DW_OP_bregx", (7,))), registers={"rsp": 0x8000})
 
-    result = await evaluate_expression(
-        ops(("DW_OP_call_frame_cfa", ())), registers={}, cfa=0x5000
-    )
+    result = await evaluate_expression(ops(("DW_OP_call_frame_cfa", ())), registers={}, cfa=0x5000)
     assert result.address == 0x5000
     with pytest.raises(DwarfError, match="requires CFI"):
-        await evaluate_expression(
-            ops(("DW_OP_call_frame_cfa", ())), registers={}
-        )
+        await evaluate_expression(ops(("DW_OP_call_frame_cfa", ())), registers={})
 
     result = await evaluate_expression(
         ops(("DW_OP_fbreg", -16)),
@@ -286,14 +254,10 @@ async def test_evaluate_expression_location_forms() -> None:
         cfa=0x5000,
     )
     assert result.address == 0x3FF0
-    result = await evaluate_expression(
-        ops(("DW_OP_fbreg", -16)), registers={}, cfa=0x5000
-    )
+    result = await evaluate_expression(ops(("DW_OP_fbreg", -16)), registers={}, cfa=0x5000)
     assert result.address == 0x4FF0
     with pytest.raises(DwarfError, match="requires a frame base or CFA"):
-        await evaluate_expression(
-            ops(("DW_OP_fbreg", -16)), registers={}
-        )
+        await evaluate_expression(ops(("DW_OP_fbreg", -16)), registers={})
     with pytest.raises(DwarfError, match="missing its offset"):
         await evaluate_expression(ops(("DW_OP_fbreg", ())), registers={})
 
@@ -346,14 +310,79 @@ async def test_evaluate_expression_stack_and_immediate_ops() -> None:
         (ops(("DW_OP_constu", 7), ("DW_OP_stack_value", ())), 7),
         (ops(("DW_OP_const", 9), ("DW_OP_stack_value", ())), 9),
         (ops(("DW_OP_lit3", ()), ("DW_OP_plus_uconst", 4), ("DW_OP_stack_value", ())), 7),
-        (ops(("DW_OP_lit5", ()), ("DW_OP_dup", ()), ("DW_OP_plus", ()), ("DW_OP_stack_value", ())), 10),
-        (ops(("DW_OP_lit5", ()), ("DW_OP_lit9", ()), ("DW_OP_drop", ()), ("DW_OP_stack_value", ())), 5),
-        (ops(("DW_OP_lit2", ()), ("DW_OP_lit9", ()), ("DW_OP_over", ()), ("DW_OP_plus", ()), ("DW_OP_stack_value", ())), 11),
-        (ops(("DW_OP_lit2", ()), ("DW_OP_lit9", ()), ("DW_OP_swap", ()), ("DW_OP_minus", ()), ("DW_OP_stack_value", ())), 7),
-        (ops(("DW_OP_lit1", ()), ("DW_OP_lit2", ()), ("DW_OP_lit3", ()), ("DW_OP_rot", ()), ("DW_OP_stack_value", ())), 2),
-        (ops(("DW_OP_lit1", ()), ("DW_OP_lit2", ()), ("DW_OP_lit3", ()), ("DW_OP_rot", ()), ("DW_OP_drop", ()), ("DW_OP_drop", ()), ("DW_OP_stack_value", ())), 3),
-        (ops(("DW_OP_lit10", ()), ("DW_OP_lit20", ()), ("DW_OP_lit30", ()), ("DW_OP_pick", 2), ("DW_OP_stack_value", ())), 10),
-        (ops(("DW_OP_lit4", ()), ("DW_OP_neg", ()), ("DW_OP_abs", ()), ("DW_OP_stack_value", ())), 4),
+        (
+            ops(
+                ("DW_OP_lit5", ()), ("DW_OP_dup", ()), ("DW_OP_plus", ()), ("DW_OP_stack_value", ())
+            ),
+            10,
+        ),
+        (
+            ops(
+                ("DW_OP_lit5", ()),
+                ("DW_OP_lit9", ()),
+                ("DW_OP_drop", ()),
+                ("DW_OP_stack_value", ()),
+            ),
+            5,
+        ),
+        (
+            ops(
+                ("DW_OP_lit2", ()),
+                ("DW_OP_lit9", ()),
+                ("DW_OP_over", ()),
+                ("DW_OP_plus", ()),
+                ("DW_OP_stack_value", ()),
+            ),
+            11,
+        ),
+        (
+            ops(
+                ("DW_OP_lit2", ()),
+                ("DW_OP_lit9", ()),
+                ("DW_OP_swap", ()),
+                ("DW_OP_minus", ()),
+                ("DW_OP_stack_value", ()),
+            ),
+            7,
+        ),
+        (
+            ops(
+                ("DW_OP_lit1", ()),
+                ("DW_OP_lit2", ()),
+                ("DW_OP_lit3", ()),
+                ("DW_OP_rot", ()),
+                ("DW_OP_stack_value", ()),
+            ),
+            2,
+        ),
+        (
+            ops(
+                ("DW_OP_lit1", ()),
+                ("DW_OP_lit2", ()),
+                ("DW_OP_lit3", ()),
+                ("DW_OP_rot", ()),
+                ("DW_OP_drop", ()),
+                ("DW_OP_drop", ()),
+                ("DW_OP_stack_value", ()),
+            ),
+            3,
+        ),
+        (
+            ops(
+                ("DW_OP_lit10", ()),
+                ("DW_OP_lit20", ()),
+                ("DW_OP_lit30", ()),
+                ("DW_OP_pick", 2),
+                ("DW_OP_stack_value", ()),
+            ),
+            10,
+        ),
+        (
+            ops(
+                ("DW_OP_lit4", ()), ("DW_OP_neg", ()), ("DW_OP_abs", ()), ("DW_OP_stack_value", ())
+            ),
+            4,
+        ),
         (ops(("DW_OP_lit0", ()), ("DW_OP_not", ()), ("DW_OP_stack_value", ())), -1),
     ]
     for expression, expected in cases:
@@ -375,9 +404,7 @@ async def test_evaluate_expression_deref_reads_exact_bytes() -> None:
         ("DW_OP_deref", ()),
         ("DW_OP_stack_value", ()),
     )
-    result = await evaluate_expression(
-        expression, registers={}, read_memory=reader
-    )
+    result = await evaluate_expression(expression, registers={}, read_memory=reader)
     assert result.value == 0x1122334455667788
     assert reads == [(0x2000, 8)]
 
@@ -405,9 +432,7 @@ async def test_evaluate_expression_deref_reads_exact_bytes() -> None:
             read_memory=reader,
         )
     with pytest.raises(DwarfError, match="requires a memory reader"):
-        await evaluate_expression(
-            ops(("DW_OP_addr", 0x2000), ("DW_OP_deref", ())), registers={}
-        )
+        await evaluate_expression(ops(("DW_OP_addr", 0x2000), ("DW_OP_deref", ())), registers={})
     with pytest.raises(DwarfError, match="out of range"):
         await evaluate_expression(
             ops(
@@ -422,7 +447,7 @@ async def test_evaluate_expression_deref_reads_exact_bytes() -> None:
         await evaluate_expression(
             ops(("DW_OP_addr", 0x2000), ("DW_OP_deref", ())),
             registers={},
-            read_memory=lambda address, length: (_ for _ in ()).throw(  # type: ignore[arg-type]
+            read_memory=lambda address, length: (_ for _ in ()).throw(
                 OSError("unreachable")
             ),
         )
@@ -460,9 +485,7 @@ async def test_evaluate_expression_errors_are_explicit() -> None:
     ]
     for expression, message in cases:
         with pytest.raises(DwarfError, match=message):
-            await evaluate_expression(
-                expression, registers={"rdi": 1}, pointer_size=8
-            )
+            await evaluate_expression(expression, registers={"rdi": 1}, pointer_size=8)
 
 
 @pytest.mark.asyncio
@@ -494,7 +517,13 @@ async def test_evaluate_variable_immediate_errors_and_limits() -> None:
         "bad",
         int_type,
         "local",
-        locations=(VariableLocation(ops(("DW_OP_implicit_pointer", 0),)),),
+        locations=(
+            VariableLocation(
+                ops(
+                    ("DW_OP_implicit_pointer", 0),
+                )
+            ),
+        ),
     )
     result = await info.evaluate_variable(unsupported, 0, {}, reader)
     assert result.value is None
@@ -510,11 +539,7 @@ async def test_evaluate_variable_immediate_errors_and_limits() -> None:
         "ranged",
         int_type,
         "local",
-        locations=(
-            VariableLocation(
-                ops(("DW_OP_addr", 0x1000)), ranges=((0, 10),)
-            ),
-        ),
+        locations=(VariableLocation(ops(("DW_OP_addr", 0x1000)), ranges=((0, 10),)),),
     )
     result = await info.evaluate_variable(ranged, 20, {}, reader)
     assert result.value is None and "unavailable at this PC" in (result.error or "")
@@ -553,9 +578,7 @@ async def test_evaluate_variable_immediate_errors_and_limits() -> None:
     result = await info.evaluate_variable(addressed, 0, {}, short_reader)
     assert result.value is None and "expected 4 bytes, got 1" in (result.error or "")
 
-    array_type = TypeInfo(
-        "array", "int[2]", 8, element=int_type, dimensions=(2,)
-    )
+    array_type = TypeInfo("array", "int[2]", 8, element=int_type, dimensions=(2,))
     immediate_array = VariableSpec(
         "arr",
         array_type,
@@ -563,17 +586,13 @@ async def test_evaluate_variable_immediate_errors_and_limits() -> None:
         locations=(VariableLocation(ops(("DW_OP_lit1", ()), ("DW_OP_stack_value", ()))),),
     )
     result = await info.evaluate_variable(immediate_array, 0, {}, reader)
-    assert result.value is None and "cannot be formatted from an immediate" in (
-        result.error or ""
-    )
+    assert result.value is None and "cannot be formatted from an immediate" in (result.error or "")
 
     out_of_range = VariableSpec(
         "range",
         int_type,
         "global",
-        locations=(
-            VariableLocation(ops(("DW_OP_addr", (1 << 64) - 2))),
-        ),
+        locations=(VariableLocation(ops(("DW_OP_addr", (1 << 64) - 2))),),
     )
     result = await info.evaluate_variable(out_of_range, 0, {}, reader)
     assert result.value is None and "out of range" in (result.error or "")
@@ -585,9 +604,7 @@ def test_format_value_supports_common_types() -> None:
     bool_type = TypeInfo("base", "_Bool", 1, signed=False, encoding=2)
     pointer_type = TypeInfo("pointer", "int *", 8, pointee=int_type)
     array_type = TypeInfo("array", "int[3]", 12, element=int_type, dimensions=(3,))
-    matrix_type = TypeInfo(
-        "array", "int[2][2]", 16, element=int_type, dimensions=(2, 2)
-    )
+    matrix_type = TypeInfo("array", "int[2][2]", 16, element=int_type, dimensions=(2, 2))
     struct_type = TypeInfo(
         "struct",
         "struct Pair",
@@ -613,20 +630,27 @@ def test_format_value_supports_common_types() -> None:
     assert format_value(bool_type, b"\x01") == "true"
     assert format_value(bool_type, b"\x00") == "false"
     assert format_value(pointer_type, (0x1234).to_bytes(8, "little")) == "0x1234"
-    assert format_value(
-        array_type,
-        (1).to_bytes(4, "little")
-        + (2).to_bytes(4, "little")
-        + (3).to_bytes(4, "little"),
-    ) == "[1, 2, 3]"
-    assert format_value(
-        matrix_type,
-        b"".join(value.to_bytes(4, "little") for value in (1, 2, 3, 4)),
-    ) == "[[1, 2], [3, 4]]"
-    assert format_value(
-        struct_type,
-        (3).to_bytes(4, "little") + (-4).to_bytes(4, "little", signed=True),
-    ) == "{x = 3, y = -4}"
+    assert (
+        format_value(
+            array_type,
+            (1).to_bytes(4, "little") + (2).to_bytes(4, "little") + (3).to_bytes(4, "little"),
+        )
+        == "[1, 2, 3]"
+    )
+    assert (
+        format_value(
+            matrix_type,
+            b"".join(value.to_bytes(4, "little") for value in (1, 2, 3, 4)),
+        )
+        == "[[1, 2], [3, 4]]"
+    )
+    assert (
+        format_value(
+            struct_type,
+            (3).to_bytes(4, "little") + (-4).to_bytes(4, "little", signed=True),
+        )
+        == "{x = 3, y = -4}"
+    )
     assert format_value(union_type, (9).to_bytes(4, "little")) == "{i = 9}"
     assert format_value(opaque_type, b"\x01\x02") == "<struct Hidden 0x201>"
     assert format_value(int_type, b"\x00\x00\x00\x00", depth=17) == "<...>"
@@ -637,19 +661,22 @@ def test_format_value_supports_common_types() -> None:
     complex_double = TypeInfo("base", "double _Complex", 16, signed=True, encoding=3)
     assert format_value(float_type, b"\x00\x00\xc0\x3f") == "1.5"
     assert format_value(double_type, b"\x00\x00\x00\x00\x00\x00\xf0\x3f") == "1.0"
-    assert format_value(
-        complex_float,
-        b"\x00\x00\x80\x3f\x00\x00\x00\x40",
-    ) == "1.0+2.0i"
-    assert format_value(
-        complex_double,
-        b"\x00\x00\x00\x00\x00\x00\xf0\x3f"
-        + b"\x00\x00\x00\x00\x00\x00\xf0\xbf",
-    ) == "1.0-1.0i"
-
-    big_array = TypeInfo(
-        "array", "int[300]", 1200, element=int_type, dimensions=(300,)
+    assert (
+        format_value(
+            complex_float,
+            b"\x00\x00\x80\x3f\x00\x00\x00\x40",
+        )
+        == "1.0+2.0i"
     )
+    assert (
+        format_value(
+            complex_double,
+            b"\x00\x00\x00\x00\x00\x00\xf0\x3f" + b"\x00\x00\x00\x00\x00\x00\xf0\xbf",
+        )
+        == "1.0-1.0i"
+    )
+
+    big_array = TypeInfo("array", "int[300]", 1200, element=int_type, dimensions=(300,))
     rendered = format_value(big_array, b"\x01\x00\x00\x00" * 300)
     assert rendered.startswith("[1, 1, 1")
     assert rendered.endswith("... (300 elements)]")
@@ -658,9 +685,7 @@ def test_format_value_supports_common_types() -> None:
         "array",
         "int[20][20]",
         1600,
-        element=TypeInfo(
-            "array", "int[20]", 80, element=int_type, dimensions=(20,)
-        ),
+        element=TypeInfo("array", "int[20]", 80, element=int_type, dimensions=(20,)),
         dimensions=(20,),
     )
     nested_text = format_value(nested, b"\x01\x00\x00\x00" * 400)
@@ -717,7 +742,7 @@ def test_format_value_reports_bad_types_and_short_data() -> None:
         )
 
 
-def test_dwarf_rejects_missing_stripped_and_invalid_files(
+def test_dwarf_rejects_missing_stripped_and_invalid_files(  # type: ignore[no-untyped-def]
     tmp_path: Path, dwarf_fixture_factory
 ) -> None:
     missing = tmp_path / "missing.elf"

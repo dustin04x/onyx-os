@@ -25,7 +25,7 @@ async def test_request_handles_ack_fragmented_reply_and_sends_packet_ack() -> No
         packet = await _read_packet(reader)
         assert decode_packet(packet) == b"qSupported"
         writer.write(b"+")
-        writer.write(encode_packet(b"PacketSize=100" )[:3])
+        writer.write(encode_packet(b"PacketSize=100")[:3])
         await writer.drain()
         await asyncio.sleep(0)
         writer.write(encode_packet(b"PacketSize=100")[3:])
@@ -172,10 +172,10 @@ async def test_connect_validates_host_and_port() -> None:
     with pytest.raises(RemoteError, match="invalid target host"):
         await RemoteSession.connect("", 1234)
     with pytest.raises(RemoteError, match="invalid target host"):
-        await RemoteSession.connect(123, 1234)  # type: ignore[arg-type]
+        await RemoteSession.connect(123, 1234)
     for port in (0, 65536, True, "1234"):
         with pytest.raises(RemoteError, match="invalid target port"):
-            await RemoteSession.connect("127.0.0.1", port)  # type: ignore[arg-type]
+            await RemoteSession.connect("127.0.0.1", port)
 
 
 @pytest.mark.asyncio
@@ -190,7 +190,7 @@ async def test_connect_refused_is_wrapped() -> None:
 
 @pytest.mark.asyncio
 async def test_packet_without_ack_and_leading_ack_bytes_are_accepted() -> None:
-    async def serve_no_ack(reader, writer) -> None:
+    async def serve_no_ack(reader, writer) -> None:  # type: ignore[no-untyped-def]
         await _read_packet(reader)
         writer.write(encode_packet(b"direct"))
         await writer.drain()
@@ -209,7 +209,7 @@ async def test_packet_without_ack_and_leading_ack_bytes_are_accepted() -> None:
         server.close()
         await server.wait_closed()
 
-    async def serve_extra_ack(reader, writer) -> None:
+    async def serve_extra_ack(reader, writer) -> None:  # type: ignore[no-untyped-def]
         await _read_packet(reader)
         writer.write(b"++" + encode_packet(b"ok"))
         await writer.drain()
@@ -231,7 +231,7 @@ async def test_packet_without_ack_and_leading_ack_bytes_are_accepted() -> None:
 
 @pytest.mark.asyncio
 async def test_unexpected_stream_byte_and_empty_command_are_rejected() -> None:
-    async def serve(reader, writer) -> None:
+    async def serve(reader, writer) -> None:  # type: ignore[no-untyped-def]
         await _read_packet(reader)
         writer.write(b"+X")
         await writer.drain()
@@ -260,7 +260,7 @@ async def test_oversized_packet_is_rejected_and_session_closed(
 ) -> None:
     monkeypatch.setattr(remote_module, "MAX_PACKET_BYTES", 8)
 
-    async def serve(reader, writer) -> None:
+    async def serve(reader, writer) -> None:  # type: ignore[no-untyped-def]
         await _read_packet(reader)
         writer.write(b"+$" + b"a" * 32)
         await writer.drain()
@@ -343,7 +343,7 @@ async def test_packet_first_response_uses_one_total_timeout() -> None:
 
 @pytest.mark.asyncio
 async def test_interrupt_and_request_after_close_fail_cleanly() -> None:
-    async def serve(reader, writer) -> None:
+    async def serve(reader, writer) -> None:  # type: ignore[no-untyped-def]
         await _read_packet(reader)
         writer.close()
 

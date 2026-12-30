@@ -22,8 +22,7 @@ ENTITY_NAME = st.from_regex(r"[a-zA-Z][a-zA-Z0-9]{0,10}", fullmatch=True)
 
 def _regs_xml(registers: list[tuple[str, int]], *, prefix: str = "") -> str:
     return "".join(
-        f'<reg name="{prefix}{name}" bitsize="{bitsize}"/>'
-        for name, bitsize in registers
+        f'<reg name="{prefix}{name}" bitsize="{bitsize}"/>' for name, bitsize in registers
     )
 
 
@@ -41,7 +40,7 @@ def test_parse_target_xml_preserves_register_order_bitsizes_and_offsets(
 ) -> None:
     xml = (
         '<target version="1.0"><architecture>i386:x86-64</architecture>'
-        f"<feature name=\"core\">{_regs_xml(registers)}</feature></target>"
+        f'<feature name="core">{_regs_xml(registers)}</feature></target>'
     ).encode("ascii")
 
     layout = parse_target_xml(xml)
@@ -64,9 +63,7 @@ def test_parse_target_xml_recursively_inlines_unbound_xi_includes(
     included_registers: list[tuple[str, int]],
     root_registers: list[tuple[str, int]],
 ) -> None:
-    nested_xml = (
-        f"<feature>{_regs_xml(nested_registers, prefix='n_')}</feature>"
-    ).encode("ascii")
+    nested_xml = (f"<feature>{_regs_xml(nested_registers, prefix='n_')}</feature>").encode("ascii")
     included_xml = (
         '<feature xmlns:xi="http://www.w3.org/2001/XInclude">'
         '<xi:include href="nested.xml"/>'
@@ -103,9 +100,9 @@ def test_parse_target_xml_rejects_duplicate_register_names_across_includes(
     ).encode("ascii")
 
     with pytest.raises(RegisterError, match="duplicate"):
-        parse_target_xml(root_xml, include_loader=lambda path: (
-            included_xml if path == "included.xml" else None
-        ))
+        parse_target_xml(
+            root_xml, include_loader=lambda path: (included_xml if path == "included.xml" else None)
+        )
 
 
 @given(ENTITY_NAME)
@@ -161,9 +158,7 @@ def test_parse_target_xml_allows_predefined_and_numeric_references(
 
 
 @given(st.integers(min_value=0, max_value=16), st.integers(min_value=1, max_value=8))
-def test_parse_target_xml_enforces_element_depth_boundary(
-    depth: int, limit: int
-) -> None:
+def test_parse_target_xml_enforces_element_depth_boundary(depth: int, limit: int) -> None:
     xml = (
         "<target>"
         + "<wrap>" * depth
@@ -181,15 +176,12 @@ def test_parse_target_xml_enforces_element_depth_boundary(
 
 
 @given(
-    st.integers(min_value=-1000, max_value=1000).filter(
-        lambda value: value <= 0 or value % 8 != 0
-    )
+    st.integers(min_value=-1000, max_value=1000).filter(lambda value: value <= 0 or value % 8 != 0)
 )
 def test_parse_target_xml_rejects_invalid_bitsizes(bitsize: int) -> None:
-    xml = (
-        f'<target><feature><reg name="rax" bitsize="{bitsize}"/>'
-        "</feature></target>"
-    ).encode("ascii")
+    xml = (f'<target><feature><reg name="rax" bitsize="{bitsize}"/>' "</feature></target>").encode(
+        "ascii"
+    )
 
     with pytest.raises(RegisterError):
         parse_target_xml(xml)
@@ -216,6 +208,4 @@ def test_parse_target_xml_enforces_total_byte_limit(
         with pytest.raises(RegisterError, match="byte limit"):
             parse_target_xml(document, max_bytes=limit)
     else:
-        assert parse_target_xml(document, max_bytes=limit).names == _expected_layout(
-            registers
-        )[0]
+        assert parse_target_xml(document, max_bytes=limit).names == _expected_layout(registers)[0]

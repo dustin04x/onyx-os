@@ -80,17 +80,13 @@ class FakeController:
     async def write_register_text(self, text: str) -> None:
         self.calls.append(f"write_register_text:{text}")
 
-    async def add_watchpoint(
-        self, address: int, kind: str = "write", length: int = 8
-    ) -> None:
+    async def add_watchpoint(self, address: int, kind: str = "write", length: int = 8) -> None:
         self.calls.append(f"add_watchpoint:{address:x}:{kind}:{length}")
 
     async def remove_watchpoint(self, address: int, kind: str = "write") -> None:
         self.calls.append(f"remove_watchpoint:{address:x}:{kind}")
 
-    async def toggle_watchpoint(
-        self, address: int, kind: str = "write", length: int = 8
-    ) -> None:
+    async def toggle_watchpoint(self, address: int, kind: str = "write", length: int = 8) -> None:
         self.calls.append(f"watchpoint:{address:x}:{kind}:{length}")
 
     async def shutdown(self) -> None:
@@ -104,7 +100,9 @@ def stopped_snapshot() -> UiSnapshot:
         registers=(RegisterRow("RIP", 0x401000), RegisterRow("RSP", 0x7FFF0000)),
         disasm=DisasmView(
             lines=(
-                DisasmLine(0x401000, b"\xcc", "int3", is_current=True, is_cursor=True, is_breakpoint=True),
+                DisasmLine(
+                    0x401000, b"\xcc", "int3", is_current=True, is_cursor=True, is_breakpoint=True
+                ),
             ),
             title="test_function",
             cursor_address=0x401000,
@@ -156,9 +154,15 @@ async def test_running_and_disconnected_clear_data() -> None:
     app = OnyxApp(controller)
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
-        controller.publish(UiSnapshot(state=DebuggerState.RUNNING, status="running", stale=True,
-                                      disasm=stopped_snapshot().disasm,
-                                      registers=stopped_snapshot().registers))
+        controller.publish(
+            UiSnapshot(
+                state=DebuggerState.RUNNING,
+                status="running",
+                stale=True,
+                disasm=stopped_snapshot().disasm,
+                registers=stopped_snapshot().registers,
+            )
+        )
         await pilot.pause()
         assert "STALE" in app.screen.query_one("#status").render().plain
         controller.publish(UiSnapshot(state=DebuggerState.DISCONNECTED, status="not connected"))
@@ -406,21 +410,20 @@ async def test_header_sanitizes_target_derived_status_control_characters() -> No
         assert "\\x1b" in status
 
 
-def test_cli_parser_accepts_no_connect(tmp_path) -> None:
+def test_cli_parser_accepts_no_connect(tmp_path) -> None:  # type: ignore[no-untyped-def]
     from baremetal_onyx.__main__ import build_parser
 
     kernel = tmp_path / "kernel.elf"
     kernel.write_bytes(b"\x7fELF")
     args = build_parser().parse_args(
-        ["--kernel", str(kernel), "--host", "127.0.0.1", "--port", "1235",
-         "--no-connect"]
+        ["--kernel", str(kernel), "--host", "127.0.0.1", "--port", "1235", "--no-connect"]
     )
     assert str(args.kernel) == str(kernel)
     assert args.port == 1235
     assert args.no_connect is True
 
 
-def test_cli_parser_rejects_missing_kernel_and_bad_port(tmp_path) -> None:
+def test_cli_parser_rejects_missing_kernel_and_bad_port(tmp_path) -> None:  # type: ignore[no-untyped-def]
     from baremetal_onyx.__main__ import build_parser
 
     parser = build_parser()
@@ -578,9 +581,7 @@ async def test_variables_and_watchpoints_panels_render_rows_and_errors() -> None
         assert "malformed data" in app.query_one("#variables").render().plain
         assert "No watchpoints data" in app.query_one("#watchpoints").render().plain
 
-        controller.publish(
-            UiSnapshot(state=DebuggerState.RUNNING, status="running", stale=True)
-        )
+        controller.publish(UiSnapshot(state=DebuggerState.RUNNING, status="running", stale=True))
         await pilot.pause()
         assert "STALE" in app.query_one("#variables").render().plain
         assert "STALE" in app.query_one("#watchpoints").render().plain

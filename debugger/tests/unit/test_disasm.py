@@ -175,9 +175,7 @@ def test_unanchored_view_decodes_from_requested_address_or_window() -> None:
     assert view.lines[0].address == 0x4001
     assert "no containing symbol" in (view.note or "")
 
-    windowed = build_disasm_view(
-        raw, 0x4000, 0x4001, SYMBOLS, window_start=0x4000
-    )
+    windowed = build_disasm_view(raw, 0x4000, 0x4001, SYMBOLS, window_start=0x4000)
     assert windowed.anchor_kind == "window"
     assert windowed.anchor_address == 0x4000
     assert windowed.decode_start == 0x4000
@@ -191,9 +189,7 @@ def test_view_rejects_out_of_range_address_and_bad_window_start() -> None:
     assert outside.decode is None
     assert outside.note is not None and "outside provided bytes" in outside.note
 
-    ignored = build_disasm_view(
-        CODE, BASE, 0x1004, SYMBOLS, window_start=0x9999
-    )
+    ignored = build_disasm_view(CODE, BASE, 0x1004, SYMBOLS, window_start=0x9999)
     # A containing symbol still anchors the decode; the bad window is ignored.
     assert ignored.aligned
     assert ignored.anchor_kind == "symbol"

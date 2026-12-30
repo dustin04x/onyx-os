@@ -60,9 +60,7 @@ def _load_candidate(directory: Path, data: bytes) -> SymbolTable | None:
         return None
 
 
-def test_valid_fixture_declares_expected_functions(
-    valid_elf_bytes: bytes, tmp_path: Path
-) -> None:
+def test_valid_fixture_declares_expected_functions(valid_elf_bytes: bytes, tmp_path: Path) -> None:
     table = _load_candidate(tmp_path, valid_elf_bytes)
 
     assert table is not None
@@ -89,9 +87,7 @@ def test_elf_magic_mutations_are_rejected(
 
 @given(
     st.sampled_from([4, 5]),
-    st.integers(min_value=0, max_value=255).filter(
-        lambda value: value not in (1, 2)
-    ),
+    st.integers(min_value=0, max_value=255).filter(lambda value: value not in (1, 2)),
 )
 def test_elf_class_and_endianness_invalid_values_are_rejected(
     valid_elf_bytes: bytes,
@@ -138,9 +134,7 @@ def test_arbitrary_bytes_never_escape_symbol_table_error(
 
 
 @given(st.integers(min_value=0, max_value=64))
-def test_header_truncations_are_rejected(
-    valid_elf_bytes: bytes, tmp_path: Path, cut: int
-) -> None:
+def test_header_truncations_are_rejected(valid_elf_bytes: bytes, tmp_path: Path, cut: int) -> None:
     assert _load_candidate(tmp_path, valid_elf_bytes[:cut]) is None
 
 

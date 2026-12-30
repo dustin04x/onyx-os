@@ -101,9 +101,7 @@ async def test_single_frame_uses_live_rip_and_exact_symbol_lookup() -> None:
     memory = SparseMemory()
     unwinder = FramePointerUnwinder(_symbols())
 
-    result = await unwinder.unwind(
-        _registers(0x1004, rbp=0), memory.read_memory
-    )
+    result = await unwinder.unwind(_registers(0x1004, rbp=0), memory.read_memory)
 
     assert result == UnwindResult(
         frames=(
@@ -133,9 +131,7 @@ async def test_multi_frame_chain_walks_rbp_records_in_order() -> None:
     _put_frame(memory, 0x8060, 0, 0x9000)  # caller in unmapped code, chain end
     unwinder = FramePointerUnwinder(_symbols())
 
-    result = await unwinder.unwind(
-        _registers(0x1004, rbp=0x8000), memory.read_memory
-    )
+    result = await unwinder.unwind(_registers(0x1004, rbp=0x8000), memory.read_memory)
 
     assert result.error is None
     assert [frame.index for frame in result.frames] == [0, 1, 2, 3, 4]
@@ -181,9 +177,7 @@ async def test_caller_symbol_lookup_uses_return_address_minus_one() -> None:
     assert direct is not None and direct.symbol.name == "next_func"
     unwinder = FramePointerUnwinder(symbols)
 
-    result = await unwinder.unwind(
-        _registers(0x1004, rbp=0x8000), memory.read_memory
-    )
+    result = await unwinder.unwind(_registers(0x1004, rbp=0x8000), memory.read_memory)
 
     assert result.error is None
     assert len(result.frames) == 2
@@ -294,9 +288,7 @@ async def test_depth_cap_bounds_frames_and_reads() -> None:
     assert result.error is not None
     assert "depth" in result.error.lower()
     assert len(memory.reads) == MAX_DEPTH - 1
-    assert all(
-        length <= MAX_FRAME_READ_BYTES for _, length in memory.reads
-    )
+    assert all(length <= MAX_FRAME_READ_BYTES for _, length in memory.reads)
 
 
 @pytest.mark.asyncio
@@ -375,16 +367,12 @@ async def test_no_registers_or_missing_registers_returns_error_not_exception() -
     assert no_registers.error is not None
     assert "registers are unavailable" in no_registers.error
 
-    no_rip = await unwinder.unwind(
-        RegisterSet({"rsp": 0x7FF0, "rbp": 0x8000}), memory.read_memory
-    )
+    no_rip = await unwinder.unwind(RegisterSet({"rsp": 0x7FF0, "rbp": 0x8000}), memory.read_memory)
     assert no_rip.frames == ()
     assert no_rip.error is not None
     assert "rip" in no_rip.error
 
-    no_rbp = await unwinder.unwind(
-        RegisterSet({"rip": 0x1004, "rsp": 0x7FF0}), memory.read_memory
-    )
+    no_rbp = await unwinder.unwind(RegisterSet({"rip": 0x1004, "rsp": 0x7FF0}), memory.read_memory)
     assert len(no_rbp.frames) == 1
     assert no_rbp.error is not None
     assert "rbp" in no_rbp.error
@@ -461,9 +449,7 @@ def _connected_controller(
     def fake_from_elf(cls: type, path: object) -> SymbolTable:
         return symbols
 
-    monkeypatch.setattr(
-        controller_module.Target, "connect", classmethod(fake_connect)
-    )
+    monkeypatch.setattr(controller_module.Target, "connect", classmethod(fake_connect))
     monkeypatch.setattr(
         controller_module.SymbolTable,
         "from_elf",
@@ -478,9 +464,7 @@ async def test_controller_snapshot_populates_backtrace_from_live_registers(
 ) -> None:
     memory = SparseMemory()
     _put_frame(memory, 0x8000, 0, 0x3010)
-    target = FakeControllerTarget(
-        memory, _registers(0x1004, rbp=0x8000)
-    )
+    target = FakeControllerTarget(memory, _registers(0x1004, rbp=0x8000))
     controller = _connected_controller(monkeypatch, target)
 
     await controller.connect()
@@ -488,10 +472,7 @@ async def test_controller_snapshot_populates_backtrace_from_live_registers(
     snapshot = controller.snapshot
     assert snapshot.state is DebuggerState.STOPPED
     assert snapshot.backtrace_error is None
-    assert [
-        (frame.index, frame.address, frame.function_name)
-        for frame in snapshot.backtrace
-    ] == [
+    assert [(frame.index, frame.address, frame.function_name) for frame in snapshot.backtrace] == [
         (0, 0x1004, "inner"),
         (1, 0x3010, "middle"),
     ]
@@ -508,9 +489,7 @@ async def test_controller_keeps_partial_snapshot_on_unwind_read_failure(
     memory = SparseMemory()
     _put_frame(memory, 0x8000, 0x8020, 0x3010)
     memory.fail_addresses.add(0x8020)
-    target = FakeControllerTarget(
-        memory, _registers(0x1004, rbp=0x8000)
-    )
+    target = FakeControllerTarget(memory, _registers(0x1004, rbp=0x8000))
     controller = _connected_controller(monkeypatch, target)
 
     await controller.connect()
@@ -532,9 +511,7 @@ async def test_controller_catches_unwind_failure_and_preserves_snapshot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     memory = SparseMemory()
-    target = FakeControllerTarget(
-        memory, _registers(0x1004, rbp=0x8000)
-    )
+    target = FakeControllerTarget(memory, _registers(0x1004, rbp=0x8000))
     controller = _connected_controller(monkeypatch, target)
 
     async def failing_unwind(
@@ -544,9 +521,7 @@ async def test_controller_catches_unwind_failure_and_preserves_snapshot(
     ) -> UnwindResult:
         raise TargetError("unwind exploded")
 
-    monkeypatch.setattr(
-        FramePointerUnwinder, "unwind", failing_unwind
-    )
+    monkeypatch.setattr(FramePointerUnwinder, "unwind", failing_unwind)
 
     await controller.connect()
 
@@ -578,9 +553,7 @@ async def test_controller_backtrace_reports_unavailable_registers(
 
 
 def _cfa_row(start_pc: int, cfa_reg: int = 7, cfa_offset: int = 8) -> CfaRow:
-    return CfaRow(
-        start_pc=start_pc, cfa_reg=cfa_reg, cfa_offset=cfa_offset
-    )
+    return CfaRow(start_pc=start_pc, cfa_reg=cfa_reg, cfa_offset=cfa_offset)
 
 
 def _dwarf_info(cfi: tuple[CfiFunction, ...] = ()) -> DwarfInfo:
@@ -643,9 +616,7 @@ async def test_cfi_unwinder_without_dwarf_info_reports_unavailable() -> None:
 
 @pytest.mark.asyncio
 async def test_cfi_capability_probe_true_when_cfi_exists() -> None:
-    unwinder = CfiUnwinder(
-        dwarf_info=_dwarf_info(_chain_functions()), symbols=_symbols()
-    )
+    unwinder = CfiUnwinder(dwarf_info=_dwarf_info(_chain_functions()), symbols=_symbols())
     assert unwinder.capability_probe() is True
 
     empty = CfiUnwinder(dwarf_info=_dwarf_info(()), symbols=_symbols())
@@ -667,9 +638,7 @@ async def test_cfi_unwinds_multi_frame_chain() -> None:
         symbols=_cfi_chain_symbols(),
     )
 
-    result = await unwinder.unwind(
-        _registers(0x1004, rsp=0x7FF0), memory.read_memory
-    )
+    result = await unwinder.unwind(_registers(0x1004, rsp=0x7FF0), memory.read_memory)
 
     assert result.error is None
     assert [f.address for f in result.frames] == [0x1004, 0x2004, 0x4004]
@@ -687,13 +656,9 @@ async def test_cfi_stops_at_zero_return_address_with_no_error() -> None:
     memory = SparseMemory()
     memory.write_u64(0x7FF0, 0x0000)
 
-    unwinder = CfiUnwinder(
-        dwarf_info=_dwarf_info(_chain_functions()), symbols=_cfi_chain_symbols()
-    )
+    unwinder = CfiUnwinder(dwarf_info=_dwarf_info(_chain_functions()), symbols=_cfi_chain_symbols())
 
-    result = await unwinder.unwind(
-        _registers(0x1004, rsp=0x7FF0), memory.read_memory
-    )
+    result = await unwinder.unwind(_registers(0x1004, rsp=0x7FF0), memory.read_memory)
 
     assert result.error is None
     assert len(result.frames) == 1
@@ -705,13 +670,9 @@ async def test_cfi_memory_read_failure_returns_partial_frames_and_error() -> Non
     memory = SparseMemory()
     memory.fail_addresses.add(0x7FF0)
 
-    unwinder = CfiUnwinder(
-        dwarf_info=_dwarf_info(_chain_functions()), symbols=_cfi_chain_symbols()
-    )
+    unwinder = CfiUnwinder(dwarf_info=_dwarf_info(_chain_functions()), symbols=_cfi_chain_symbols())
 
-    result = await unwinder.unwind(
-        _registers(0x1004, rsp=0x7FF0), memory.read_memory
-    )
+    result = await unwinder.unwind(_registers(0x1004, rsp=0x7FF0), memory.read_memory)
 
     assert result.error is not None
     assert "read failed" in result.error
@@ -723,13 +684,9 @@ async def test_cfi_short_read_returns_error() -> None:
     memory = SparseMemory()
     memory.short_addresses.add(0x7FF0)
 
-    unwinder = CfiUnwinder(
-        dwarf_info=_dwarf_info(_chain_functions()), symbols=_cfi_chain_symbols()
-    )
+    unwinder = CfiUnwinder(dwarf_info=_dwarf_info(_chain_functions()), symbols=_cfi_chain_symbols())
 
-    result = await unwinder.unwind(
-        _registers(0x1004, rsp=0x7FF0), memory.read_memory
-    )
+    result = await unwinder.unwind(_registers(0x1004, rsp=0x7FF0), memory.read_memory)
 
     assert result.error is not None
     assert "expected 8 bytes" in result.error
@@ -742,13 +699,9 @@ async def test_cfi_non_canonical_return_address_returns_error() -> None:
     # 0x0001000000000000 is non-canonical (bit 48 set, not sign-extended).
     memory.write_u64(0x7FF0, 0x0001000000000000)
 
-    unwinder = CfiUnwinder(
-        dwarf_info=_dwarf_info(_chain_functions()), symbols=_cfi_chain_symbols()
-    )
+    unwinder = CfiUnwinder(dwarf_info=_dwarf_info(_chain_functions()), symbols=_cfi_chain_symbols())
 
-    result = await unwinder.unwind(
-        _registers(0x1004, rsp=0x7FF0), memory.read_memory
-    )
+    result = await unwinder.unwind(_registers(0x1004, rsp=0x7FF0), memory.read_memory)
 
     assert result.error is not None
     assert "non-canonical" in result.error
@@ -762,13 +715,9 @@ async def test_cfi_cycle_detected_returns_error() -> None:
     memory.write_u64(0x7FF0, 0x1004)
     memory.write_u64(0x7FF8, 0x1004)
 
-    unwinder = CfiUnwinder(
-        dwarf_info=_dwarf_info(_chain_functions()), symbols=_cfi_chain_symbols()
-    )
+    unwinder = CfiUnwinder(dwarf_info=_dwarf_info(_chain_functions()), symbols=_cfi_chain_symbols())
 
-    result = await unwinder.unwind(
-        _registers(0x1004, rsp=0x7FF0), memory.read_memory
-    )
+    result = await unwinder.unwind(_registers(0x1004, rsp=0x7FF0), memory.read_memory)
 
     assert result.error is not None
     assert "cycle" in result.error
@@ -787,9 +736,7 @@ async def test_cfi_depth_limit_returns_error() -> None:
         max_depth=3,
     )
 
-    result = await unwinder.unwind(
-        _registers(0x1004, rsp=0x7FF0), memory.read_memory
-    )
+    result = await unwinder.unwind(_registers(0x1004, rsp=0x7FF0), memory.read_memory)
 
     assert result.error is not None
     assert "depth limit" in result.error
@@ -807,9 +754,7 @@ async def test_cfi_compute_cfa_error_returns_partial_frames_and_error() -> None:
         symbols=_cfi_chain_symbols(),
     )
 
-    result = await unwinder.unwind(
-        _registers(0x1004, rsp=0x7FF0), memory.read_memory
-    )
+    result = await unwinder.unwind(_registers(0x1004, rsp=0x7FF0), memory.read_memory)
 
     assert result.error is not None
     assert "no CFI frame information" in result.error
@@ -819,30 +764,22 @@ async def test_cfi_compute_cfa_error_returns_partial_frames_and_error() -> None:
 def test_cfi_max_depth_validation_rejects_invalid_values() -> None:
     for bad in (True, False, 0, -1, MAX_DEPTH + 1):
         with pytest.raises(ValueError):
-            CfiUnwinder(
-                dwarf_info=_dwarf_info(), symbols=_symbols(), max_depth=bad
-            )
+            CfiUnwinder(dwarf_info=_dwarf_info(), symbols=_symbols(), max_depth=bad)
 
 
 @pytest.mark.asyncio
 async def test_cfi_unwind_rejects_none_and_invalid_registers() -> None:
-    unwinder = CfiUnwinder(
-        dwarf_info=_dwarf_info(_chain_functions()), symbols=_cfi_chain_symbols()
-    )
+    unwinder = CfiUnwinder(dwarf_info=_dwarf_info(_chain_functions()), symbols=_cfi_chain_symbols())
 
     result = await unwinder.unwind(None, SparseMemory().read_memory)
     assert result.error is not None
     assert "registers are unavailable" in result.error
 
-    result = await unwinder.unwind(
-        RegisterSet({"rsp": 0x7FF0}), SparseMemory().read_memory
-    )
+    result = await unwinder.unwind(RegisterSet({"rsp": 0x7FF0}), SparseMemory().read_memory)
     assert result.error is not None
     assert "no rip register" in result.error
 
-    result = await unwinder.unwind(
-        RegisterSet({"rip": -1}), SparseMemory().read_memory
-    )
+    result = await unwinder.unwind(RegisterSet({"rip": -1}), SparseMemory().read_memory)
     assert result.error is not None
     assert "outside the 64-bit address space" in result.error
 
@@ -852,13 +789,9 @@ async def test_cfi_resolves_caller_symbol_at_return_address_minus_one() -> None:
     memory = SparseMemory()
     memory.write_u64(0x7FF0, 0x2004)
 
-    unwinder = CfiUnwinder(
-        dwarf_info=_dwarf_info(_chain_functions()), symbols=_cfi_chain_symbols()
-    )
+    unwinder = CfiUnwinder(dwarf_info=_dwarf_info(_chain_functions()), symbols=_cfi_chain_symbols())
 
-    result = await unwinder.unwind(
-        _registers(0x1004, rsp=0x7FF0), memory.read_memory
-    )
+    result = await unwinder.unwind(_registers(0x1004, rsp=0x7FF0), memory.read_memory)
 
     assert len(result.frames) == 2
     assert result.frames[1].function_name == "caller"

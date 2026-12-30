@@ -172,9 +172,7 @@ def _reject_dtd(raw: bytes | str, source: str = "target.xml") -> None:
     parser = expat.ParserCreate()
 
     def forbid(*_args: object) -> None:
-        raise RegisterError(
-            "target XML contains forbidden ENTITY declaration or reference"
-        )
+        raise RegisterError("target XML contains forbidden ENTITY declaration or reference")
 
     def forbid_external(*_args: object) -> int:
         forbid(*_args)
@@ -228,13 +226,10 @@ def parse_target_xml(
     unavailable includes are errors and never silently omitted.
     """
     if max_bytes <= 0 or max_depth < 0 or max_element_depth <= 0:
-        raise ValueError(
-            "XML limits must be positive (max_depth may be zero)"
-        )
+        raise ValueError("XML limits must be positive (max_depth may be zero)")
     if not isinstance(xml, bytes | str):
         raise RegisterError(
-            "invalid target XML input: expected bytes or str, "
-            f"got {type(xml).__name__}"
+            "invalid target XML input: expected bytes or str, " f"got {type(xml).__name__}"
         )
     total = 0
     specs: list[RegisterSpec] = []
@@ -260,9 +255,7 @@ def parse_target_xml(
             for child in list(element):
                 child_depth = element_depth + 1
                 if child_depth > max_element_depth:
-                    raise RegisterError(
-                        f"target XML element depth exceeds {max_element_depth}"
-                    )
+                    raise RegisterError(f"target XML element depth exceeds {max_element_depth}")
                 local = _local_name(child.tag)
                 if local == "include":
                     href = child.attrib.get("href")
@@ -285,7 +278,9 @@ def parse_target_xml(
                     try:
                         bitsize = int(child.attrib["bitsize"], 10)
                     except (KeyError, ValueError) as exc:
-                        raise RegisterError(f"register {name or '<unnamed>'} has invalid bitsize") from exc
+                        raise RegisterError(
+                            f"register {name or '<unnamed>'} has invalid bitsize"
+                        ) from exc
                     if name in names:
                         raise RegisterError(f"duplicate register name: {name}")
                     spec = RegisterSpec(name, bitsize, offset)
@@ -375,9 +370,7 @@ def encode_registers(
     return bytes(blob)
 
 
-def replace_register_bytes(
-    layout: RegisterLayout, blob: bytes, name: str, value: int
-) -> bytes:
+def replace_register_bytes(layout: RegisterLayout, blob: bytes, name: str, value: int) -> bytes:
     """Replace one register in a raw ``g`` register blob."""
     raw = bytes(blob)
     if len(raw) != layout.byte_size:

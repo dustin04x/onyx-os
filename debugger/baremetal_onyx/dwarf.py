@@ -15,7 +15,7 @@ import struct
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from elftools.common.exceptions import ELFError
 from elftools.dwarf.dwarf_expr import DWARFExprParser
@@ -280,9 +280,7 @@ def _ranges_cover(ranges: Sequence[tuple[int, int]], pc: int) -> bool:
     return any(begin <= pc < end for begin, end in ranges)
 
 
-def _parse_expr_ops(
-    expr: Sequence[int], expr_parser: DWARFExprParser
-) -> tuple[ExprOp, ...]:
+def _parse_expr_ops(expr: Sequence[int], expr_parser: DWARFExprParser) -> tuple[ExprOp, ...]:
     try:
         parsed = expr_parser.parse_expr(list(expr))
     except Exception as exc:
@@ -315,7 +313,9 @@ def _parse_location_attr(
         return (), "variable has no DW_AT_location attribute"
     try:
         parsed = location_parser.parse_from_attribute(
-            attr, cu["version"], die  # type: ignore[index, arg-type]
+            cast(Any, attr),
+            cast(int, cu["version"]),  # type: ignore[index]
+            cast(Any, die),
         )
     except Exception as exc:
         return (), f"unsupported DWARF location attribute: {exc}"
@@ -345,9 +345,7 @@ def _parse_location_attr(
                 ops = _parse_expr_ops(entry.loc_expr, expr_parser)
                 locations.append(VariableLocation(ops, ((begin, end),)))
             return tuple(locations), None
-        raise DwarfError(
-            f"unsupported DWARF location representation: {type(parsed).__name__}"
-        )
+        raise DwarfError(f"unsupported DWARF location representation: {type(parsed).__name__}")
     except DwarfError as exc:
         return (), str(exc)
     except Exception as exc:
@@ -417,8 +415,13 @@ class _TypeResolver:
                 signed=signed,
                 encoding=encoding,
             )
-        if tag in ("DW_TAG_typedef", "DW_TAG_const_type", "DW_TAG_volatile_type",
-                   "DW_TAG_restrict_type", "DW_TAG_atomic_type"):
+        if tag in (
+            "DW_TAG_typedef",
+            "DW_TAG_const_type",
+            "DW_TAG_volatile_type",
+            "DW_TAG_restrict_type",
+            "DW_TAG_atomic_type",
+        ):
             underlying = self._type_ref(die, depth)
             if underlying is None:
                 qualifier = {
@@ -464,9 +467,7 @@ class _TypeResolver:
                     dims.append(None)
             if not dims:
                 dims.append(None)
-            suffix = "".join(
-                f"[{dim if dim is not None else ''}]" for dim in dims
-            )
+            suffix = "".join(f"[{dim if dim is not None else ''}]" for dim in dims)
             array_size: int | None
             if element.byte_size is None or any(dim is None for dim in dims):
                 array_size = None
@@ -547,8 +548,7 @@ def _register_value(registers: Mapping[str, int], regnum: int) -> int:
 def _pop_stack(stack: list[int], count: int, op_name: str) -> list[int]:
     if len(stack) < count:
         raise DwarfError(
-            f"DWARF expression stack underflow in {op_name} "
-            f"(needed {count}, have {len(stack)})"
+            f"DWARF expression stack underflow in {op_name} " f"(needed {count}, have {len(stack)})"
         )
     values = [stack.pop() for _ in range(count)]
     values.reverse()
@@ -594,18 +594,13 @@ async def evaluate_expression(
         name = op.name
         args = op.args
         if len(stack) > MAX_EXPRESSION_STACK:
-            raise DwarfError(
-                f"DWARF expression stack too deep (limit {MAX_EXPRESSION_STACK})"
-            )
+            raise DwarfError(f"DWARF expression stack too deep (limit {MAX_EXPRESSION_STACK})")
         if name == "DW_OP_nop":
             continue
         if name == "DW_OP_addr":
             if not args:
                 raise DwarfError("DW_OP_addr is missing its address operand")
-            stack.append(
-                _bounded(int(args[0]), bits, name)
-                & address_mask
-            )
+            stack.append(_bounded(int(args[0]), bits, name) & address_mask)
             continue
         if name == "DW_OP_lit" or name.startswith("DW_OP_lit"):
             match = re.fullmatch(r"DW_OP_lit(\d+)", name)
@@ -621,9 +616,7 @@ async def evaluate_expression(
             if not args:
                 raise DwarfError("DW_OP_plus_uconst is missing its operand")
             (value,) = _pop_stack(stack, 1, name)
-            stack.append(
-                _bounded(value + int(args[0]), bits, name)
-            )
+            stack.append(_bounded(value + int(args[0]), bits, name))
             continue
         reg_match = re.fullmatch(r"DW_OP_reg(\d+)", name)
         if reg_match or name == "DW_OP_regx":
@@ -634,12 +627,8 @@ async def evaluate_expression(
                     raise DwarfError("DW_OP_regx is missing its register operand")
                 regnum = int(args[0])
             if index != total - 1:
-                raise DwarfError(
-                    "DWARF register location has trailing expression operations"
-                )
-            return EvalResult(
-                "register", _register_value(registers, regnum), address=None
-            )
+                raise DwarfError("DWARF register location has trailing expression operations")
+            return EvalResult("register", _register_value(registers, regnum), address=None)
         breg_match = re.fullmatch(r"DW_OP_breg(\d+)", name)
         if breg_match or name == "DW_OP_bregx":
             if breg_match:
@@ -651,15 +640,11 @@ async def evaluate_expression(
                 if len(args) < 2:
                     raise DwarfError("DW_OP_bregx is missing operands")
                 regnum, offset = int(args[0]), int(args[1])
-            stack.append(
-                _bounded(_register_value(registers, regnum) + offset, bits, name)
-            )
+            stack.append(_bounded(_register_value(registers, regnum) + offset, bits, name))
             continue
         if name == "DW_OP_call_frame_cfa":
             if cfa is None:
-                raise DwarfError(
-                    "DW_OP_call_frame_cfa requires CFI frame information for this PC"
-                )
+                raise DwarfError("DW_OP_call_frame_cfa requires CFI frame information for this PC")
             stack.append(_bounded(int(cfa), bits, name) & address_mask)
             continue
         if name == "DW_OP_fbreg":
@@ -667,9 +652,7 @@ async def evaluate_expression(
                 raise DwarfError("DW_OP_fbreg is missing its offset operand")
             if frame_base is None:
                 if cfa is None:
-                    raise DwarfError(
-                        "DW_OP_fbreg requires a frame base or CFA for this PC"
-                    )
+                    raise DwarfError("DW_OP_fbreg requires a frame base or CFA for this PC")
                 base = int(cfa)
             else:
                 base = int(frame_base)
@@ -687,22 +670,16 @@ async def evaluate_expression(
                     raise DwarfError("DW_OP_deref_size is missing its size operand")
                 size = int(args[0])
             if size <= 0 or size > 8:
-                raise DwarfError(
-                    f"DWARF dereference size must be between 1 and 8: {size}"
-                )
+                raise DwarfError(f"DWARF dereference size must be between 1 and 8: {size}")
             if read_memory is None:
                 raise DwarfError("DWARF dereference requires a memory reader")
             (address,) = _pop_stack(stack, 1, name)
             if address < 0 or address + size > 1 << 64:
-                raise DwarfError(
-                    f"DWARF dereference address out of range: 0x{address:x}"
-                )
+                raise DwarfError(f"DWARF dereference address out of range: 0x{address:x}")
             try:
                 data = await read_memory(address, size)
             except Exception as exc:
-                raise DwarfError(
-                    f"cannot read target memory at 0x{address:x}: {exc}"
-                ) from exc
+                raise DwarfError(f"cannot read target memory at 0x{address:x}: {exc}") from exc
             if len(data) != size:
                 raise DwarfError(
                     f"short read at 0x{address:x}: expected {size} bytes, got {len(data)}"
@@ -778,9 +755,7 @@ async def evaluate_expression(
                 result = a ^ b
             elif name in ("DW_OP_shl", "DW_OP_shr", "DW_OP_shra"):
                 if b < 0 or b >= bits:
-                    raise DwarfError(
-                        f"shift count {b} out of range in {name} (width {bits})"
-                    )
+                    raise DwarfError(f"shift count {b} out of range in {name} (width {bits})")
                 if name == "DW_OP_shl":
                     result = ((a & address_mask) << b) & address_mask
                 elif name == "DW_OP_shr":
@@ -817,9 +792,7 @@ async def evaluate_expression(
         raise DwarfError(f"unsupported DWARF expression operation: {name}")
 
     if len(stack) > MAX_EXPRESSION_STACK:
-        raise DwarfError(
-            f"DWARF expression stack too deep (limit {MAX_EXPRESSION_STACK})"
-        )
+        raise DwarfError(f"DWARF expression stack too deep (limit {MAX_EXPRESSION_STACK})")
     if stack_value:
         if not stack:
             raise DwarfError("DW_OP_stack_value has an empty stack")
@@ -835,9 +808,7 @@ def _require_bytes(data: bytes, size: int | None, what: str) -> bytes:
     if size is None or size <= 0:
         raise DwarfError(f"{what} has no known byte size")
     if len(data) < size:
-        raise DwarfError(
-            f"truncated target data for {what}: need {size} bytes, got {len(data)}"
-        )
+        raise DwarfError(f"truncated target data for {what}: need {size} bytes, got {len(data)}")
     return data[:size]
 
 
@@ -868,9 +839,7 @@ def _format_complex_float(raw: bytes) -> str:
     return f"{real!r}{sign}{abs(imag)!r}i"
 
 
-def _format_scalar_encoding(
-    encoding: int | None, raw: bytes
-) -> str | None:
+def _format_scalar_encoding(encoding: int | None, raw: bytes) -> str | None:
     if encoding == 2:
         return "true" if int.from_bytes(raw, "little") else "false"
     if encoding == 4:
@@ -903,9 +872,7 @@ def _format_immediate(type_info: TypeInfo, value: int) -> str:
                 masked -= 1 << bits
         return str(masked)
     if kind in ("array", "struct", "union"):
-        raise DwarfError(
-            f"{type_info.name} cannot be formatted from an immediate value"
-        )
+        raise DwarfError(f"{type_info.name} cannot be formatted from an immediate value")
     raise DwarfError(f"cannot format value of unsupported type {type_info.name!r}")
 
 
@@ -1015,11 +982,7 @@ def format_value(
         return text
     if kind in ("struct", "union"):
         struct_size = type_info.byte_size
-        raw = (
-            _require_bytes(data, struct_size, type_info.name)
-            if struct_size is not None
-            else data
-        )
+        raw = _require_bytes(data, struct_size, type_info.name) if struct_size is not None else data
         if not type_info.members:
             return "{}"
         selected = type_info.members[:1] if kind == "union" else type_info.members
@@ -1039,7 +1002,7 @@ def format_value(
             try:
                 text = format_value(
                     member.type,
-                    raw[member.offset:end],
+                    raw[member.offset : end],
                     depth=depth + 1,
                     budget=budget,
                 )
@@ -1262,7 +1225,9 @@ class DwarfInfo:
                     frame_base_ops = parse_frame_base(die)
                     variables: list[VariableSpec] = []
 
-                    def walk(parent: object, filters: tuple[tuple[tuple[int, int], ...], ...]) -> None:
+                    def walk(
+                        parent: object, filters: tuple[tuple[tuple[int, int], ...], ...]
+                    ) -> None:
                         for child in parent.iter_children():  # type: ignore[attr-defined]
                             tag = child.tag
                             if tag in ("DW_TAG_formal_parameter", "DW_TAG_variable"):
@@ -1275,21 +1240,13 @@ class DwarfInfo:
                                 if spec is not None:
                                     variables.append(spec)
                             elif tag in ("DW_TAG_lexical_block", "DW_TAG_inlined_subroutine"):
-                                child_ranges = _die_ranges(
-                                    child, cu_low, cu, range_lists
-                                )
-                                new_filters = (
-                                    filters + (child_ranges,)
-                                    if child_ranges
-                                    else filters
-                                )
+                                child_ranges = _die_ranges(child, cu_low, cu, range_lists)
+                                new_filters = filters + (child_ranges,) if child_ranges else filters
                                 walk(child, new_filters)
 
                     walk(die, ())
                     name = _attr_name(die) or "<anonymous>"
-                    functions.append(
-                        FunctionSpec(name, ranges, frame_base_ops, tuple(variables))
-                    )
+                    functions.append(FunctionSpec(name, ranges, frame_base_ops, tuple(variables)))
                     target_functions.append(
                         _TargetFunction(ranges, tuple(variables), frame_base_ops)
                     )
@@ -1349,9 +1306,7 @@ class DwarfInfo:
                 return variable
         return None
 
-    def variables_at(
-        self, pc: int, *, include_globals: bool = True
-    ) -> tuple[VariableSpec, ...]:
+    def variables_at(self, pc: int, *, include_globals: bool = True) -> tuple[VariableSpec, ...]:
         """Return active local/formals for ``pc`` followed by global variables."""
         selected: list[VariableSpec] = []
         for function in self._target_functions:
@@ -1396,9 +1351,7 @@ class DwarfInfo:
             raise DwarfError("CFI row has no CFA register")
         register_name = _DWARF_REGISTER_NAMES.get(chosen.cfa_reg)
         if register_name is None:
-            raise DwarfError(
-                f"unsupported CFA register number {chosen.cfa_reg}"
-            )
+            raise DwarfError(f"unsupported CFA register number {chosen.cfa_reg}")
         value = None
         if register_name in registers:
             value = registers[register_name]
@@ -1408,14 +1361,10 @@ class DwarfInfo:
                     value = candidate_value
                     break
         if value is None:
-            raise DwarfError(
-                f"register {register_name} needed for CFA is unavailable"
-            )
+            raise DwarfError(f"register {register_name} needed for CFA is unavailable")
         return int(value) + int(chosen.cfa_offset or 0)
 
-    def _select_location(
-        self, variable: VariableSpec, pc: int
-    ) -> VariableLocation | None:
+    def _select_location(self, variable: VariableSpec, pc: int) -> VariableLocation | None:
         if variable.location_error is not None:
             raise DwarfError(variable.location_error)
         for location in variable.locations:
@@ -1469,23 +1418,17 @@ class DwarfInfo:
                 address = int(result.address if result.address is not None else result.value)
                 size = variable.type.byte_size
                 if size is None or size <= 0:
-                    raise DwarfError(
-                        f"variable type {variable.type.name} has no known byte size"
-                    )
+                    raise DwarfError(f"variable type {variable.type.name} has no known byte size")
                 if size > MAX_VARIABLE_BYTES:
                     raise DwarfError(
                         f"variable type {variable.type.name} is too large to read: {size} bytes"
                     )
                 if address < 0 or address + size > 1 << 64:
-                    raise DwarfError(
-                        f"variable address out of range: 0x{address:x}"
-                    )
+                    raise DwarfError(f"variable address out of range: 0x{address:x}")
                 try:
                     data = await read_memory(address, size)
                 except Exception as exc:
-                    raise DwarfError(
-                        f"cannot read target memory at 0x{address:x}: {exc}"
-                    ) from exc
+                    raise DwarfError(f"cannot read target memory at 0x{address:x}: {exc}") from exc
                 if len(data) != size:
                     raise DwarfError(
                         f"short read at 0x{address:x}: expected {size} bytes, got {len(data)}"
@@ -1536,7 +1479,5 @@ class DwarfInfo:
         """Evaluate all variables in scope at ``pc`` against the live target."""
         results: list[EvaluatedVariable] = []
         for variable in self.variables_at(pc, include_globals=include_globals):
-            results.append(
-                await self.evaluate_variable(variable, pc, registers, read_memory)
-            )
+            results.append(await self.evaluate_variable(variable, pc, registers, read_memory))
         return tuple(results)

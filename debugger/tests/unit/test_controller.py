@@ -87,14 +87,24 @@ class FakeTarget:
         self._watchpoints: list[Watchpoint] = []
 
         self.memory = bytearray(MEMORY_END - MEMORY_BASE)
-        self.memory[CODE_BASE - MEMORY_BASE : CODE_BASE - MEMORY_BASE + len(TEST_FUNCTION_BYTES)] = TEST_FUNCTION_BYTES
+        self.memory[
+            CODE_BASE - MEMORY_BASE : CODE_BASE - MEMORY_BASE + len(TEST_FUNCTION_BYTES)
+        ] = TEST_FUNCTION_BYTES
         self.memory[HELPER_ADDRESS - MEMORY_BASE] = 0xC3
         self.memory[
-            EXTERNAL_CALLER - MEMORY_BASE : EXTERNAL_CALLER - MEMORY_BASE + len(EXTERNAL_CALLER_BYTES)
+            EXTERNAL_CALLER - MEMORY_BASE : EXTERNAL_CALLER
+            - MEMORY_BASE
+            + len(EXTERNAL_CALLER_BYTES)
         ] = EXTERNAL_CALLER_BYTES
-        self.memory[STACK_BASE - MEMORY_BASE : STACK_BASE - MEMORY_BASE + 8] = CODE_BASE.to_bytes(8, "little")
-        self.memory[STACK_BASE - MEMORY_BASE + 8 : STACK_BASE - MEMORY_BASE + 16] = HELPER_ADDRESS.to_bytes(8, "little")
-        self.memory[STACK_BASE - MEMORY_BASE + 16 : STACK_BASE - MEMORY_BASE + 24] = (0xDEADBEEF).to_bytes(8, "little")
+        self.memory[STACK_BASE - MEMORY_BASE : STACK_BASE - MEMORY_BASE + 8] = CODE_BASE.to_bytes(
+            8, "little"
+        )
+        self.memory[STACK_BASE - MEMORY_BASE + 8 : STACK_BASE - MEMORY_BASE + 16] = (
+            HELPER_ADDRESS.to_bytes(8, "little")
+        )
+        self.memory[STACK_BASE - MEMORY_BASE + 16 : STACK_BASE - MEMORY_BASE + 24] = (
+            0xDEADBEEF
+        ).to_bytes(8, "little")
         self.fail_read = False
 
         self.release = asyncio.Event()
@@ -166,9 +176,7 @@ class FakeTarget:
         values[name] = value
         self.registers = RegisterSet(values)
 
-    async def add_watchpoint(
-        self, address: int, kind: str = "write", length: int = 8
-    ) -> None:
+    async def add_watchpoint(self, address: int, kind: str = "write", length: int = 8) -> None:
         self.calls.append(("add_watchpoint", address, kind, length))
         if self.watchpoint_error is not None:
             raise TargetError(self.watchpoint_error)
@@ -197,16 +205,21 @@ class FakeTarget:
         if self.watchpoint_error is not None:
             raise TargetError(self.watchpoint_error)
         aliases = {
-            "write": "write", "w": "write", "watch": "write",
-            "read": "read", "r": "read", "rwatch": "read",
-            "access": "access", "a": "access", "awatch": "access",
+            "write": "write",
+            "w": "write",
+            "watch": "write",
+            "read": "read",
+            "r": "read",
+            "rwatch": "read",
+            "access": "access",
+            "a": "access",
+            "awatch": "access",
         }
         normalized = aliases.get(str(kind).casefold())
         if normalized is None:
             raise ValueError(f"unknown watchpoint kind: {kind!r}")
         self._watchpoints = [
-            wp for wp in self._watchpoints
-            if not (wp.address == address and wp.kind == normalized)
+            wp for wp in self._watchpoints if not (wp.address == address and wp.kind == normalized)
         ]
 
     async def add_breakpoint(self, address: int) -> None:
@@ -301,9 +314,7 @@ def install_symbols(
             raise error
         return SymbolTable(symbols)
 
-    monkeypatch.setattr(
-        controller_module.SymbolTable, "from_elf", classmethod(fake_from_elf)
-    )
+    monkeypatch.setattr(controller_module.SymbolTable, "from_elf", classmethod(fake_from_elf))
     return calls
 
 
@@ -427,9 +438,7 @@ async def test_connect_without_symbols_fails_without_touching_target(
     assert connect_calls == []
     assert controller.snapshot.state is DebuggerState.ERROR
     assert controller.snapshot.status == "cannot connect"
-    assert "cannot load kernel symbols from missing-kernel.elf" in (
-        controller.snapshot.error or ""
-    )
+    assert "cannot load kernel symbols from missing-kernel.elf" in (controller.snapshot.error or "")
 
 
 @pytest.mark.asyncio
@@ -600,14 +609,14 @@ async def test_select_address_and_return_to_rip_move_cursor_without_changing_rip
     controller, _, _ = connected_controller(monkeypatch, target)
     await controller.connect()
 
-    await controller.select_address(0x100a)
+    await controller.select_address(0x100A)
     snapshot = controller.snapshot
     assert snapshot.disasm is not None
     assert snapshot.disasm.title == "test_function  0x1000"
-    assert snapshot.disasm.cursor_address == 0x100a
+    assert snapshot.disasm.cursor_address == 0x100A
     assert snapshot.disasm.rip_address == 0x1000
     cursor = [line for line in snapshot.disasm.lines if line.is_cursor]
-    assert [line.address for line in cursor] == [0x100a]
+    assert [line.address for line in cursor] == [0x100A]
     current = [line for line in snapshot.disasm.lines if line.is_current]
     assert [line.address for line in current] == [0x1000]
 
@@ -757,9 +766,7 @@ async def test_memory_address_accepts_symbols_hex_and_reports_errors(
     assert controller.snapshot.state is DebuggerState.STOPPED
 
     await controller.set_memory_address("")
-    assert "memory address input is empty" in (
-        controller.snapshot.memory.error or ""
-    )
+    assert "memory address input is empty" in (controller.snapshot.memory.error or "")
 
     await controller.set_memory_address("10000000000000000")  # > 64-bit
     assert "out of 64-bit range" in (controller.snapshot.memory.error or "")
@@ -781,7 +788,7 @@ async def test_disconnect_clears_target_and_reconnect_reattaches(
 ) -> None:
     first = FakeTarget()
     second = FakeTarget()
-    second.registers = _registers(rip=0x100a)
+    second.registers = _registers(rip=0x100A)
     install_symbols(monkeypatch)
     calls = install_targets(monkeypatch, first, second)
     controller = Controller("kernel.elf", host="127.0.0.1", port=9999)
@@ -806,8 +813,8 @@ async def test_disconnect_clears_target_and_reconnect_reattaches(
     snapshot = controller.snapshot
     assert snapshot.state is DebuggerState.STOPPED
     assert snapshot.disasm is not None
-    assert snapshot.disasm.rip_address == 0x100a
-    assert snapshot.disasm.cursor_address == 0x100a  # cursor reset to new RIP
+    assert snapshot.disasm.rip_address == 0x100A
+    assert snapshot.disasm.cursor_address == 0x100A  # cursor reset to new RIP
 
 
 @pytest.mark.asyncio
@@ -849,9 +856,7 @@ async def test_pause_failure_enters_error_and_shutdown_detaches(
     await controller.shutdown()
     assert target.state is TargetState.DETACHED
     assert controller.snapshot.state is DebuggerState.DISCONNECTED
-    assert [snapshot.state for snapshot in listener_calls] == [
-        DebuggerState.DISCONNECTED
-    ]
+    assert [snapshot.state for snapshot in listener_calls] == [DebuggerState.DISCONNECTED]
     # The listener is cleared by shutdown, so later operations notify nobody.
     await controller.disconnect()
     assert len(listener_calls) == 1
@@ -941,7 +946,10 @@ async def test_write_memory_updates_target_and_reports_errors(
     snapshot = controller.snapshot
     assert snapshot.state is DebuggerState.STOPPED
     assert snapshot.status == "wrote 2 bytes at 0x2000"
-    assert target.memory[HELPER_ADDRESS - MEMORY_BASE : HELPER_ADDRESS - MEMORY_BASE + 2] == b"\x90\x91"
+    assert (
+        target.memory[HELPER_ADDRESS - MEMORY_BASE : HELPER_ADDRESS - MEMORY_BASE + 2]
+        == b"\x90\x91"
+    )
     assert snapshot.memory is not None
     assert snapshot.memory.base == HELPER_ADDRESS
     assert snapshot.memory.data is not None and snapshot.memory.data[:2] == b"\x90\x91"
@@ -1048,9 +1056,7 @@ async def test_watchpoint_add_remove_toggle_and_errors(
 
     await controller.add_watchpoint(0x8000, "write", 8)
     rows = controller.snapshot.watchpoints
-    assert [(row.address, row.kind, row.length) for row in rows] == [
-        (0x8000, "write", 8)
-    ]
+    assert [(row.address, row.kind, row.length) for row in rows] == [(0x8000, "write", 8)]
     assert controller.snapshot.status == "watchpoint set: write at 0x8000 (8 bytes)"
 
     await controller.add_watchpoint(HELPER_ADDRESS, "rwatch", 4)
@@ -1078,17 +1084,11 @@ async def test_watchpoint_add_remove_toggle_and_errors(
     calls_before = len(target.calls)
     target.watchpoint_error = "no debug registers"
     await controller.add_watchpoint(0x9000, "write", 8)
-    assert controller.snapshot.status == (
-        "watchpoint update failed: no debug registers"
-    )
+    assert controller.snapshot.status == ("watchpoint update failed: no debug registers")
     await controller.remove_watchpoint(0x8000, "write")
-    assert controller.snapshot.status == (
-        "watchpoint update failed: no debug registers"
-    )
+    assert controller.snapshot.status == ("watchpoint update failed: no debug registers")
     await controller.toggle_watchpoint(0x8000, "write", 8)
-    assert controller.snapshot.status == (
-        "watchpoint update failed: no debug registers"
-    )
+    assert controller.snapshot.status == ("watchpoint update failed: no debug registers")
     assert [row.address for row in controller.snapshot.watchpoints] == [0x8000]
     # The fake target records each rejected call, but none changed state.
     assert len(target.calls) == calls_before + 3
@@ -1125,7 +1125,7 @@ class FakeDwarfInfo:
         self.error = error
         self.calls: list[tuple[int, RegisterSet, object]] = []
 
-    async def inspect_at(self, pc: int, registers: RegisterSet, read_memory: object):
+    async def inspect_at(self, pc: int, registers: RegisterSet, read_memory: object):  # type: ignore[no-untyped-def]
         self.calls.append((pc, registers, read_memory))
         if self.error is not None:
             raise self.error
@@ -1144,9 +1144,7 @@ def install_dwarf(
             raise info
         return info
 
-    monkeypatch.setattr(
-        controller_module.DwarfInfo, "from_elf", classmethod(fake_from_elf)
-    )
+    monkeypatch.setattr(controller_module.DwarfInfo, "from_elf", classmethod(fake_from_elf))
     return calls
 
 
@@ -1188,9 +1186,7 @@ async def test_snapshot_includes_dwarf_variable_rows_and_errors(
     )
     assert first.value == "-7"
     assert first.address == 0x8000 and first.byte_size == 4
-    assert snapshot.variables[1].error == (
-        "variable location is unavailable at this PC"
-    )
+    assert snapshot.variables[1].error == ("variable location is unavailable at this PC")
     assert len(dwarf.calls) == 1
     pc, registers, reader = dwarf.calls[0]
     assert pc == CODE_BASE
@@ -1202,9 +1198,7 @@ async def test_snapshot_includes_dwarf_variable_rows_and_errors(
     snapshot = controller.snapshot
     assert snapshot.state is DebuggerState.STOPPED
     assert snapshot.variables == ()
-    assert snapshot.variables_error == (
-        "cannot inspect DWARF variables: malformed location list"
-    )
+    assert snapshot.variables_error == ("cannot inspect DWARF variables: malformed location list")
 
 
 @pytest.mark.asyncio
@@ -1269,28 +1263,28 @@ async def test_watchpoint_aliases_via_controller(
 
     await controller.add_watchpoint(0x8000, "w", 8)
     await controller.add_watchpoint(0x9000, "rwatch", 4)
-    await controller.add_watchpoint(0xa000, "awatch", 2)
+    await controller.add_watchpoint(0xA000, "awatch", 2)
     rows = controller.snapshot.watchpoints
     assert [(row.address, row.kind, row.length) for row in rows] == [
         (0x8000, "write", 8),
         (0x9000, "read", 4),
-        (0xa000, "access", 2),
+        (0xA000, "access", 2),
     ]
 
     await controller.toggle_watchpoint(0x8000, "watch", 8)
     assert [row.address for row in controller.snapshot.watchpoints] == [
         0x9000,
-        0xa000,
+        0xA000,
     ]
     await controller.toggle_watchpoint(0x8000, "access", 8)
     assert [row.address for row in controller.snapshot.watchpoints] == [
         0x9000,
-        0xa000,
+        0xA000,
         0x8000,
     ]
 
     await controller.remove_watchpoint(0x9000, "r")
-    assert [row.address for row in controller.snapshot.watchpoints] == [0xa000, 0x8000]
+    assert [row.address for row in controller.snapshot.watchpoints] == [0xA000, 0x8000]
 
 
 @pytest.mark.asyncio
@@ -1302,7 +1296,7 @@ async def test_select_address_rejects_bool_negative_and_out_of_range_addresses(
     await controller.connect()
 
     for bad in (True, -1, 1 << 64, "not-a-number"):
-        await controller.select_address(bad)  # type: ignore[arg-type]
+        await controller.select_address(bad)
         assert "address selection failed" in controller.snapshot.status
 
     assert controller.snapshot.state is DebuggerState.STOPPED
@@ -1333,4 +1327,7 @@ async def test_dwarf_handled_error_becomes_variables_error(
     await controller.connect()
     assert controller.snapshot.state is DebuggerState.STOPPED
     assert controller.snapshot.variables_error is not None
-    assert "cannot inspect DWARF variables: malformed debug info" in controller.snapshot.variables_error
+    assert (
+        "cannot inspect DWARF variables: malformed debug info"
+        in controller.snapshot.variables_error
+    )

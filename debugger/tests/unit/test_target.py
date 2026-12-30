@@ -42,7 +42,10 @@ class FakeRemote:
             marker = b"l" if offset + len(chunk) >= len(TARGET_XML) else b"m"
             return marker + chunk
         if command == b"g":
-            return self.register_rip.to_bytes(8, "little").hex().encode() + (0x8000).to_bytes(8, "little").hex().encode()
+            return (
+                self.register_rip.to_bytes(8, "little").hex().encode()
+                + (0x8000).to_bytes(8, "little").hex().encode()
+            )
         if command.startswith(b"m"):
             if self.fail_memory:
                 raise RemoteError("target rejected memory read")
@@ -72,7 +75,9 @@ def test_uninitialized_target_does_not_claim_a_stopped_target() -> None:
 
 
 @pytest.mark.asyncio
-async def test_connect_negotiates_capabilities_xml_and_registers(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_connect_negotiates_capabilities_xml_and_registers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     remote = FakeRemote()
 
     async def connect(cls: type, host: str, port: int, *, timeout: float = 3.0) -> FakeRemote:
@@ -83,10 +88,15 @@ async def test_connect_negotiates_capabilities_xml_and_registers(monkeypatch: py
     target = await Target.connect("127.0.0.1", 1234)
 
     assert target.state is TargetState.STOPPED
-    assert target.stop_reply == StopReply(signal=5, reason="signal", thread="1", fields={"thread": "1"})
+    assert target.stop_reply == StopReply(
+        signal=5, reason="signal", thread="1", fields={"thread": "1"}
+    )
     assert target.registers["rip"] == 0x1234
     assert target.registers["rsp"] == 0x8000
-    assert remote.commands[:2] == [b"?", b"qSupported:multiprocess+;swbreak+;hwbreak+;qXfer:features:read+"]
+    assert remote.commands[:2] == [
+        b"?",
+        b"qSupported:multiprocess+;swbreak+;hwbreak+;qXfer:features:read+",
+    ]
     assert remote.commands[2].startswith(b"qXfer:features:read:target.xml:0,")
     assert b"g" in remote.commands
 
@@ -173,7 +183,9 @@ async def test_step_over_breakpoint_orders_remove_step_reinsert_and_reports_post
 
     reply = await target.step()
 
-    assert [command for command in remote.commands if command in (b"s", b"Z0,1234,1", b"z0,1234,1")] == [b"z0,1234,1", b"s", b"Z0,1234,1"]
+    assert [
+        command for command in remote.commands if command in (b"s", b"Z0,1234,1", b"z0,1234,1")
+    ] == [b"z0,1234,1", b"s", b"Z0,1234,1"]
     assert target.registers is not None and target.registers["rip"] == 0x1235
     assert reply.reason == "signal"
 
@@ -191,7 +203,11 @@ async def test_continue_skips_current_breakpoint_then_resumes_and_preserves_orig
 
     await target.continue_()
 
-    assert [command for command in remote.commands if command in (b"z0,1234,1", b"s", b"Z0,1234,1", b"c")] == [b"z0,1234,1", b"s", b"Z0,1234,1", b"c"]
+    assert [
+        command
+        for command in remote.commands
+        if command in (b"z0,1234,1", b"s", b"Z0,1234,1", b"c")
+    ] == [b"z0,1234,1", b"s", b"Z0,1234,1", b"c"]
     assert target.original_bytes[0x1234] == original
 
 
@@ -377,7 +393,9 @@ async def test_step_failure_still_reinserts_breakpoint() -> None:
     with pytest.raises(TargetError, match="resume failed"):
         await target.step()
     assert 0x1234 in target.breakpoints
-    assert [command for command in remote.commands if command in (b"z0,1234,1", b"s", b"Z0,1234,1")] == [b"z0,1234,1", b"s", b"Z0,1234,1"]
+    assert [
+        command for command in remote.commands if command in (b"z0,1234,1", b"s", b"Z0,1234,1")
+    ] == [b"z0,1234,1", b"s", b"Z0,1234,1"]
 
 
 @pytest.mark.asyncio
@@ -661,10 +679,10 @@ async def test_write_memory_errors_never_report_success() -> None:
         (True, b"\x00"),
         (0, b""),
         ((1 << 64) - 1, b"\x00\x00"),
-        (0, "not bytes"),  # type: ignore[arg-type]
+        (0, "not bytes"),
     ):
         with pytest.raises(ValueError):
-            await target.write_memory(address, data)  # type: ignore[arg-type]
+            await target.write_memory(address, data)
     target.state = TargetState.RUNNING
     with pytest.raises(TargetError, match="stopped"):
         await target.write_memory(0x2000, b"\x00")
@@ -745,7 +763,7 @@ async def test_write_registers_builds_full_g_blob_and_verifies_readback() -> Non
     with pytest.raises(TargetError, match="register write failed"):
         await target.write_registers({"rax": 7})
     with pytest.raises(TargetError, match="mapping"):
-        await target.write_registers(["rax"])  # type: ignore[arg-type]
+        await target.write_registers(["rax"])
     target.state = TargetState.RUNNING
     with pytest.raises(TargetError, match="stopped"):
         await target.write_registers({"rax": 1})
@@ -782,7 +800,7 @@ async def test_watchpoints_track_codes_aliases_and_detach_cleanup() -> None:
         await target.add_watchpoint(0x2000, "bogus")
     for address, length in ((-1, 8), (True, 1), (0x1000, 0), (0x1000, True)):
         with pytest.raises(ValueError):
-            await target.add_watchpoint(address, "write", length)  # type: ignore[arg-type]
+            await target.add_watchpoint(address, "write", length)
     with pytest.raises(ValueError, match="64-bit"):
         await target.add_watchpoint((1 << 64) - 1, "write", 2)
     target.state = TargetState.RUNNING
@@ -859,7 +877,7 @@ def test_normalize_watchpoint_kind_aliases() -> None:
             normalize_watchpoint_kind(bad)
     for non_string in (2, True):
         with pytest.raises(ValueError, match="must be one of"):
-            normalize_watchpoint_kind(non_string)  # type: ignore[arg-type]
+            normalize_watchpoint_kind(non_string)
 
 
 def test_classify_stop_sigtrap_at_breakpoint_rip_is_breakpoint() -> None:
@@ -926,9 +944,7 @@ async def test_read_memory_batched_propagates_per_chunk_errors() -> None:
             super().__init__()
             self.m_count = 0
 
-        async def request(
-            self, command: bytes, *, timeout: float | None = None
-        ) -> bytes:
+        async def request(self, command: bytes, *, timeout: float | None = None) -> bytes:
             if command.startswith(b"m"):
                 self.m_count += 1
                 if self.m_count == 2:

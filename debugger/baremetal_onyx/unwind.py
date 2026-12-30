@@ -74,23 +74,17 @@ class FramePointerUnwinder:
     ) -> UnwindResult:
         """Unwind from ``registers`` using target memory from ``read_memory``."""
         if registers is None or not isinstance(registers, Mapping):
-            return UnwindResult(
-                error="cannot unwind: target registers are unavailable"
-            )
+            return UnwindResult(error="cannot unwind: target registers are unavailable")
 
         rip = _get_register(registers, "rip")
         if rip is None:
-            return UnwindResult(
-                error="cannot unwind: target has no rip register"
-            )
+            return UnwindResult(error="cannot unwind: target has no rip register")
         if rip < 0 or rip >= _ADDRESS_SPACE_SIZE:
             return UnwindResult(
                 error=f"cannot unwind: rip 0x{rip:x} is outside the 64-bit address space"
             )
 
-        frames: list[StackFrame] = [
-            self._make_frame(0, rip, return_address=False)
-        ]
+        frames: list[StackFrame] = [self._make_frame(0, rip, return_address=False)]
 
         rbp = _get_register(registers, "rbp")
         if rbp is None:
@@ -117,9 +111,7 @@ class FramePointerUnwinder:
                     f"frame pointer unwind stopped at depth limit {self._max_depth}",
                 )
 
-            record_error, record = await _read_frame_record(
-                current_rbp, read_memory
-            )
+            record_error, record = await _read_frame_record(current_rbp, read_memory)
             if record_error is not None:
                 return UnwindResult(tuple(frames), record_error)
 
@@ -137,11 +129,7 @@ class FramePointerUnwinder:
                     ),
                 )
 
-            frames.append(
-                self._make_frame(
-                    len(frames), return_rip, return_address=True
-                )
-            )
+            frames.append(self._make_frame(len(frames), return_rip, return_address=True))
 
             if saved_rbp == 0:
                 # The caller frame is real, but the chain ends at this frame.
@@ -201,9 +189,7 @@ class FramePointerUnwinder:
         symbols = self._symbols
         if symbols is None:
             return None, None
-        lookup_address = (
-            address - 1 if return_address and address > 0 else address
-        )
+        lookup_address = address - 1 if return_address and address > 0 else address
         ref = symbols.resolve(lookup_address)
         if ref is None:
             return None, None
@@ -227,10 +213,7 @@ async def _read_frame_record(
         )
     if not isinstance(record, bytes | bytearray | memoryview):
         return (
-            (
-                f"cannot unwind: memory read at 0x{rbp:x} returned "
-                f"{type(record).__name__}"
-            ),
+            (f"cannot unwind: memory read at 0x{rbp:x} returned " f"{type(record).__name__}"),
             b"",
         )
     data = bytes(record)
@@ -320,15 +303,11 @@ class CfiUnwinder:
         read_memory: _READ_MEMORY,
     ) -> UnwindResult:
         if registers is None or not isinstance(registers, Mapping):
-            return UnwindResult(
-                error="cannot unwind: target registers are unavailable"
-            )
+            return UnwindResult(error="cannot unwind: target registers are unavailable")
 
         rip = _get_register(registers, "rip")
         if rip is None:
-            return UnwindResult(
-                error="cannot unwind: target has no rip register"
-            )
+            return UnwindResult(error="cannot unwind: target has no rip register")
         if rip < 0 or rip >= _ADDRESS_SPACE_SIZE:
             return UnwindResult(
                 error=f"cannot unwind: rip 0x{rip:x} is outside the 64-bit address space"
@@ -359,9 +338,7 @@ class CfiUnwinder:
         current_registers: dict[str, int] = {
             str(key): int(value)
             for key, value in registers.items()
-            if isinstance(key, str)
-            and isinstance(value, int)
-            and not isinstance(value, bool)
+            if isinstance(key, str) and isinstance(value, int) and not isinstance(value, bool)
         }
         visited = {rip}
 
