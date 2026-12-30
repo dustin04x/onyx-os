@@ -16,6 +16,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#include "alloc.h"
+
 #define PAGE_SIZE_4K 4096ULL
 
 /* Page table entry flag bits (shared with callers of paging_map_page). */
@@ -35,18 +37,6 @@ struct bootinfo;
 /* Initialize 4-level paging, switch to our own page tables and stack.
  * Never returns. */
 void paging_init(const struct bootinfo *info) __attribute__((noreturn));
-
-/* Allocate one 4 KB zeroed physical page. Returns physical address, or 0 if
- * the allocator is exhausted. */
-uint64_t page_alloc(void);
-
-/* Return a 4 KB physical page to the free list. */
-void page_free(uint64_t pa);
-
-/* Simple kernel allocations. kmalloc returns a zeroed page-aligned region
- * and records its page count in a header; kfree releases every page. */
-void *kmalloc(size_t size);
-void kfree(void *p);
 
 /* Map/unmap a single 4 KB page in the kernel page tables. Returns 0 on
  * success, -1 on failure (allocation failure or non-present on unmap). */

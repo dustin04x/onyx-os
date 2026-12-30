@@ -58,6 +58,37 @@ void idt_init(void)
     cpu_load_idt(&desc);
 }
 
+static uint64_t read_cr2(void);
+
+static volatile int g_pf_probe_active;
+static volatile int g_pf_probe_hit;
+static volatile uint64_t g_pf_probe_expected_cr2;
+static volatile uint64_t g_pf_probe_recover_rip;
+static volatile uint64_t g_pf_probe_err;
+static volatile uint64_t g_pf_probe_cr2;
+
+void idt_pf_probe_begin(uint64_t expected_cr2, uint64_t recover_rip)
+{
+    g_pf_probe_hit = 0;
+    g_pf_probe_err = 0;
+    g_pf_probe_cr2 = 0;
+    g_pf_probe_expected_cr2 = expected_cr2;
+    g_pf_probe_recover_rip = recover_rip;
+    g_pf_probe_active = 1;
+}
+
+int idt_pf_probe_end(uint64_t *err_out, uint64_t *cr2_out)
+{
+    int hit = g_pf_probe_hit;
+    g_pf_probe_active = 0;
+    g_pf_probe_recover_rip = 0;
+    if (err_out)
+        *err_out = g_pf_probe_err;
+    if (cr2_out)
+        *cr2_out = g_pf_probe_cr2;
+    return hit;
+}
+
 void interrupt_dispatch(struct trap_frame *frame)
 {
     if (frame->vector == 0x80) {
@@ -68,6 +99,18 @@ void interrupt_dispatch(struct trap_frame *frame)
         frame->vector < PIC1_IRQ_BASE + 16) {
         irq_dispatch(frame);
         return;
+    }
+    if (frame->vector == 14 && g_pf_probe_active &&
+        (frame->cs & 3) == 0 && g_pf_probe_recover_rip != 0) {
+        uint64_t cr2 = read_cr2();
+        if (cr2 == g_pf_probe_expected_cr2) {
+            g_pf_probe_hit = 1;
+            g_pf_probe_err = frame->error_code;
+            g_pf_probe_cr2 = cr2;
+            frame->rip = g_pf_probe_recover_rip;
+            g_pf_probe_active = 0;
+            return;
+        }
     }
     trap_dispatch(frame);
 }

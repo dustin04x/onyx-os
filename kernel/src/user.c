@@ -3,17 +3,18 @@
 #include <stddef.h>
 
 #include "user.h"
+#include "cpu.h"
 #include "paging.h"
 #include "process.h"
 #include "vfs.h"
 #include "mem.h"
 #include "serial.h"
 
-#define USER_ADDR_LIMIT   0x00000000007fc000ULL /* below user stack region */
-#define USER_STACK_TOP    0x0000000000800000ULL
-#define USER_STACK_PAGES  4
-#define USER_STACK_BASE   (USER_STACK_TOP - USER_STACK_PAGES * PAGE_SIZE_4K)
-#define USER_MAX_MAPPINGS 128
+#define USER_ADDR_LIMIT        0x00007ffffff00000ULL
+#define USER_STACK_REGION_TOP  0x00007ffffff00000ULL
+#define USER_STACK_PAGES       4
+#define USER_ASLR_STACK_SLOTS  4096ULL /* up to 16 MiB random offset */
+#define USER_MAX_MAPPINGS      128
 
 struct elf64_ehdr {
     uint8_t e_ident[16];
@@ -97,8 +98,10 @@ int user_copy_from_user(void *dst, uint64_t user_va, size_t len)
         return -EFAULT;
     const uint8_t *src = (const uint8_t *)(uintptr_t)user_va;
     uint8_t *out = (uint8_t *)dst;
+    cpu_smap_begin();
     for (size_t i = 0; i < len; i++)
         out[i] = src[i];
+    cpu_smap_end();
     return 0;
 }
 
@@ -112,8 +115,10 @@ int user_copy_to_user(uint64_t user_va, const void *src, size_t len)
         return -EFAULT;
     uint8_t *dst = (uint8_t *)(uintptr_t)user_va;
     const uint8_t *in = (const uint8_t *)src;
+    cpu_smap_begin();
     for (size_t i = 0; i < len; i++)
         dst[i] = in[i];
+    cpu_smap_end();
     return 0;
 }
 
@@ -288,17 +293,24 @@ static int user_load_elf(const struct vfs_file *file, struct user_program *prog)
         return -1;
     prog->entry = eh->e_entry;
 
-    /* Map the user stack (zeroed, writable, non-executable pages). */
+    /* Map the user stack (zeroed, writable, non-executable pages) at an
+     * ASLR-randomized address with unmapped guard pages above and below. */
     uint64_t stack_flags = PAGE_PRESENT | PAGE_USER | PAGE_WRITE;
     if (paging_nx_enabled())
         stack_flags |= PAGE_NX;
-    uint64_t stack_base = USER_STACK_TOP - USER_STACK_PAGES * PAGE_SIZE_4K;
+    uint64_t aslr_pages = cpu_entropy64() & (USER_ASLR_STACK_SLOTS - 1);
+    uint64_t stack_top = USER_STACK_REGION_TOP - aslr_pages * PAGE_SIZE_4K;
+    uint64_t stack_base = stack_top - USER_STACK_PAGES * PAGE_SIZE_4K;
+    uint64_t guard_va = 0;
+    if (paging_virt_to_phys(stack_base - PAGE_SIZE_4K, &guard_va) == 0 ||
+        paging_virt_to_phys(stack_top, &guard_va) == 0)
+        return -1;
     for (uint64_t i = 0; i < USER_STACK_PAGES; i++) {
         if (user_map_page(prog, stack_base + i * PAGE_SIZE_4K, stack_flags,
                           0) != 0)
             return -1;
     }
-    prog->stack_top = USER_STACK_TOP;
+    prog->stack_top = stack_top;
     return 0;
 }
 
@@ -322,7 +334,9 @@ static int user_layout_args(struct user_program *prog,
     if (argc > 32 || envc > 32)
         return -1;
 
-    uint64_t sp = USER_STACK_TOP;
+    uint64_t stack_top = prog->stack_top;
+    uint64_t stack_base = stack_top - USER_STACK_PAGES * PAGE_SIZE_4K;
+    uint64_t sp = stack_top;
     uint64_t argv_addrs[32];
     uint64_t envp_addrs[32];
 
@@ -333,10 +347,10 @@ static int user_layout_args(struct user_program *prog,
             len++;
         len += 1;
         sp -= len;
-        if (sp < USER_STACK_BASE)
+        if (sp < stack_base)
             return -1;
         sp &= ~7ULL;
-        if (sp < USER_STACK_BASE)
+        if (sp < stack_base)
             return -1;
         argv_addrs[i] = sp;
         for (size_t j = 0; j < len; j++) {
@@ -359,10 +373,10 @@ static int user_layout_args(struct user_program *prog,
             len++;
         len += 1;
         sp -= len;
-        if (sp < USER_STACK_BASE)
+        if (sp < stack_base)
             return -1;
         sp &= ~7ULL;
-        if (sp < USER_STACK_BASE)
+        if (sp < stack_base)
             return -1;
         envp_addrs[i] = sp;
         for (size_t j = 0; j < len; j++) {
@@ -382,12 +396,12 @@ static int user_layout_args(struct user_program *prog,
 
     /* Align for arrays. */
     sp &= ~15ULL;
-    if (sp < USER_STACK_BASE)
+    if (sp < stack_base)
         return -1;
 
     /* envp array (envc + 1, NULL terminated) */
     uint64_t envp_base = sp - (envc + 1) * 8;
-    if (envp_base < USER_STACK_BASE)
+    if (envp_base < stack_base)
         return -1;
     for (uint32_t i = 0; i < envc; i++) {
         uint64_t pa = 0;
@@ -417,7 +431,7 @@ static int user_layout_args(struct user_program *prog,
 
     /* argv array */
     uint64_t argv_base = envp_base - (argc + 1) * 8;
-    if (argv_base < USER_STACK_BASE)
+    if (argv_base < stack_base)
         return -1;
     for (uint32_t i = 0; i < argc; i++) {
         uint64_t va = argv_base + i * 8;
@@ -446,7 +460,7 @@ static int user_layout_args(struct user_program *prog,
 
     /* argc must sit at a 16-byte aligned address; argv/envp follow. */
     uint64_t argc_va = (argv_base - 8) & ~15ULL;
-    if (argc_va < USER_STACK_BASE)
+    if (argc_va < stack_base)
         return -1;
     /* If alignment moved argc, shift argv/envp arrays accordingly. */
     uint64_t argv_base2 = argc_va + 8;

@@ -402,5 +402,5 @@ def test_object_symbols_parsed_from_kernel_elf() -> None:
     names = {s.name for s in table.object_symbols}
     assert "tss" in names
     tss = next(s for s in table.object_symbols if s.name == "tss")
-    assert tss.address == 0xFFFFFFFF80015030
+    assert 0xFFFFFFFF80000000 <= tss.address < 0xFFFFFFFF90000000
     assert tss.size == 104

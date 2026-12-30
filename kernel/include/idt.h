@@ -26,4 +26,8 @@ void trap_dispatch(struct trap_frame *frame) __attribute__((noreturn));
  * the saved frame (typically rax). */
 void syscall_dispatch(struct trap_frame *frame);
 
+/* Boot-time recoverable #PF probe for W^X self-testing. */
+void idt_pf_probe_begin(uint64_t expected_cr2, uint64_t recover_rip);
+int idt_pf_probe_end(uint64_t *err_out, uint64_t *cr2_out);
+
 #endif

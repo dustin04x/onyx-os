@@ -36,13 +36,16 @@ SECTIONS
         *(.rodata .rodata.*)
     } :text
     __rodata_end = .;
+    . = ALIGN(4096);
 
-    /* Kept between the Limine scan markers; no unrelated data in here. */
+    /* Kept between the Limine scan markers; page-isolated from .rodata. */
+    __limine_requests_start = .;
     .limine_requests : {
         KEEP(*(.limine_requests_start))
         KEEP(*(.limine_requests))
         KEEP(*(.limine_requests_end))
     } :text
+    __limine_requests_end = .;
     . = ALIGN(4096);
 
     __data_start = .;

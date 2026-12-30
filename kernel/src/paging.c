@@ -13,6 +13,8 @@
  */
 
 #include "paging.h"
+#include "alloc.h"
+#include "idt.h"
 #include "mem.h"
 #include "bootinfo.h"
 #include "limine.h"
@@ -59,20 +61,6 @@ static struct page_table *g_kernel_pml4;
 static uint64_t g_kernel_pml4_pa;
 static const struct bootinfo *g_bootinfo;
 
-/* Bump allocator state (physical addresses). */
-#define MAX_ALLOC_REGIONS 64
-struct alloc_region {
-    uint64_t base;
-    uint64_t end;
-    uint64_t cursor;
-};
-static struct alloc_region g_regions[MAX_ALLOC_REGIONS];
-static int g_region_count;
-static uint64_t g_alloc_start_pa;
-static uint64_t g_free_head_pa;
-
-#define GUARD_WORD 0xDEADBEEFULL
-
 #define MAX_TABLE_REFS 8192
 struct table_ref {
     uint64_t pa;
@@ -94,12 +82,7 @@ __attribute__((used, aligned(4096)))
 static unsigned char g_big_kernel_pad[BIG_KERNEL_PAD_BYTES];
 #endif
 
-/* Header stored in the first page of each kmalloc allocation. */
-#define KMALLOC_MAGIC 0x4b4d414c4c4f4331ULL /* "KMALLO C1" */
-struct kmalloc_header {
-    uint64_t magic;
-    uint64_t pages;
-};
+/* Slab/buddy allocator lives in kernel/src/alloc.c. */
 
 /* Linker symbols: addresses, not objects with storage. */
 extern char __kernel_end[];
@@ -107,6 +90,8 @@ extern char __text_start[];
 extern char __text_end[];
 extern char __rodata_start[];
 extern char __rodata_end[];
+extern char __limine_requests_start[];
+extern char __limine_requests_end[];
 extern char __data_start[];
 extern char __data_end[];
 extern char __bss_start[];
@@ -154,236 +139,6 @@ static void enable_nx_support(void)
 int paging_nx_enabled(void)
 {
     return g_nx_enabled;
-}
-
-/* ---------- Bump allocator over Limine usable memory ---------- */
-
-/* Initialize the bump allocator from the Limine memmap and compute the
- * highest physical address that must be covered by the HHDM map. */
-static void bump_allocator_init(const struct bootinfo *info,
-                                uint64_t kernel_phys_base,
-                                uint64_t kernel_phys_size,
-                                uint64_t *max_usable_end)
-{
-    if (!info->memmap_available || info->memmap_entries == 0) {
-        serial_write("ERROR: no memmap for page allocator\n");
-        serial_halt_forever();
-    }
-    if (kernel_phys_base > ~0ULL - kernel_phys_size) {
-        serial_write("ERROR: kernel physical extent overflow\n");
-        serial_halt_forever();
-    }
-
-    uint64_t highest = kernel_phys_base + kernel_phys_size;
-
-    for (uint64_t i = 0; i < info->memmap_region_count; i++) {
-        struct limine_memmap_entry *entry = info->memmap_entries[i];
-        if (entry == 0)
-            continue;
-        if (entry->base > ~0ULL - entry->length) {
-            serial_write("ERROR: memmap entry overflow\n");
-            serial_halt_forever();
-        }
-        uint64_t region_end = entry->base + entry->length;
-
-        /* Map RAM-backed regions so allocator pages, bootloader data,
-         * modules and ACPI tables are all reachable through the HHDM.
-         * Device/MMIO holes (reserved, bad memory, framebuffer BARs) can
-         * sit far above RAM and must not force a huge direct map. */
-        switch (entry->type) {
-        case LIMINE_MEMMAP_USABLE:
-        case LIMINE_MEMMAP_ACPI_RECLAIMABLE:
-        case LIMINE_MEMMAP_ACPI_NVS:
-        case LIMINE_MEMMAP_BOOTLOADER_RECLAIMABLE:
-        case LIMINE_MEMMAP_EXECUTABLE_AND_MODULES:
-        case LIMINE_MEMMAP_RESERVED_MAPPED:
-            if (region_end > highest)
-                highest = region_end;
-            break;
-        default:
-            break;
-        }
-
-        if (entry->type != LIMINE_MEMMAP_USABLE)
-            continue;
-
-        uint64_t region_base = entry->base;
-
-        /* Ignore regions entirely below 1 MB (BIOS/bootloader low memory). */
-        if (region_end <= 0x100000)
-            continue;
-
-        if (region_base < 0x100000)
-            region_base = 0x100000;
-
-        /* Carve the kernel image out of the region if it overlaps. */
-        if (region_base < kernel_phys_base + kernel_phys_size &&
-            region_end > kernel_phys_base) {
-            uint64_t above_kernel = kernel_phys_base + kernel_phys_size;
-            if (region_end <= above_kernel)
-                continue;
-            region_base = above_kernel;
-        }
-
-        region_base = (region_base + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
-        if (region_end <= region_base)
-            continue;
-        if (g_region_count >= MAX_ALLOC_REGIONS)
-            continue;
-
-        g_regions[g_region_count].base = region_base;
-        g_regions[g_region_count].end = region_end;
-        g_regions[g_region_count].cursor = region_base;
-        g_region_count++;
-    }
-
-    /* Modules live in HHDM-addressed memory and must be covered explicitly
-     * even if a bootloader reports them outside memmap entries. */
-    if (info->modules_available && info->modules != 0) {
-        for (uint64_t i = 0; i < info->module_count; i++) {
-            const struct limine_file *mod = info->modules[i];
-            if (!mod || mod->size == 0)
-                continue;
-            uint64_t addr = (uint64_t)(uintptr_t)mod->address;
-            if (addr < info->hhdm_offset) {
-                serial_write("ERROR: Limine module outside HHDM\n");
-                serial_halt_forever();
-            }
-            uint64_t phys = addr - info->hhdm_offset;
-            if (phys > ~0ULL - mod->size) {
-                serial_write("ERROR: Limine module extent overflow\n");
-                serial_halt_forever();
-            }
-            uint64_t end = phys + mod->size;
-            if (end > highest)
-                highest = end;
-        }
-    }
-
-    if (g_region_count == 0) {
-        serial_write("ERROR: no usable memory for page allocator\n");
-        serial_halt_forever();
-    }
-
-    g_alloc_start_pa = g_regions[0].base;
-    g_free_head_pa = 0;
-    *max_usable_end = highest;
-}
-
-struct free_page {
-    uint64_t guard;
-    uint64_t next_pa;
-};
-
-static int region_contains(uint64_t pa) {
-    for (int i = 0; i < g_region_count; i++) {
-        if (pa >= g_regions[i].base && pa < g_regions[i].end)
-            return 1;
-    }
-    return 0;
-}
-
-/* Allocate one 4 KB zeroed physical page. Returns PA or 0 on exhaustion. */
-uint64_t page_alloc(void)
-{
-    uint64_t pa;
-
-    if (g_free_head_pa != 0) {
-        pa = g_free_head_pa;
-        struct free_page *node =
-            (struct free_page *)(uintptr_t)(g_hhdm_offset + pa);
-        if (node->guard != GUARD_WORD) {
-            /* Corrupt free list; bail. */
-            return 0;
-        }
-        g_free_head_pa = node->next_pa;
-    } else {
-        pa = 0;
-        for (int i = 0; i < g_region_count; i++) {
-            if (g_regions[i].cursor + PAGE_SIZE <= g_regions[i].end) {
-                pa = g_regions[i].cursor;
-                g_regions[i].cursor += PAGE_SIZE;
-                break;
-            }
-        }
-        if (pa == 0)
-            return 0;
-    }
-
-    memset((void *)(uintptr_t)(g_hhdm_offset + pa), 0, PAGE_SIZE);
-    return pa;
-}
-
-void page_free(uint64_t pa)
-{
-    if (pa == 0 || (pa & (PAGE_SIZE - 1)) != 0)
-        return;
-    if (!region_contains(pa))
-        return; /* Not from a managed region. */
-
-    struct free_page *node =
-        (struct free_page *)(uintptr_t)(g_hhdm_offset + pa);
-    if (node->guard == GUARD_WORD)
-        return; /* Double free. */
-
-    node->guard = GUARD_WORD;
-    node->next_pa = g_free_head_pa;
-    g_free_head_pa = pa;
-}
-
-/* Allocate contiguous zeroed physical pages from the bump pointer.
- * Returns starting PA or 0. Does not use the free list. */
-static uint64_t page_alloc_contiguous(uint64_t pages)
-{
-    uint64_t bytes = pages * PAGE_SIZE;
-    if (bytes / PAGE_SIZE != pages)
-        return 0;
-    for (int i = 0; i < g_region_count; i++) {
-        if (g_regions[i].cursor + bytes <= g_regions[i].end &&
-            g_regions[i].cursor + bytes >= g_regions[i].cursor) {
-            uint64_t pa = g_regions[i].cursor;
-            g_regions[i].cursor += bytes;
-            memset((void *)(uintptr_t)(g_hhdm_offset + pa), 0, bytes);
-            return pa;
-        }
-    }
-    return 0;
-}
-
-void *kmalloc(size_t size)
-{
-    if (size == 0)
-        return 0;
-    if (size > SIZE_MAX - sizeof(struct kmalloc_header))
-        return 0;
-
-    size_t total = size + sizeof(struct kmalloc_header);
-    uint64_t pages = (total + PAGE_SIZE - 1) / PAGE_SIZE;
-    uint64_t pa = page_alloc_contiguous(pages);
-    if (pa == 0)
-        return 0;
-
-    struct kmalloc_header *hdr =
-        (struct kmalloc_header *)(uintptr_t)(g_hhdm_offset + pa);
-    hdr->magic = KMALLOC_MAGIC;
-    hdr->pages = pages;
-    return (void *)(hdr + 1);
-}
-
-void kfree(void *p)
-{
-    if (p == 0)
-        return;
-    struct kmalloc_header *hdr =
-        ((struct kmalloc_header *)p) - 1;
-    if (hdr->magic != KMALLOC_MAGIC)
-        return;
-
-    uint64_t pages = hdr->pages;
-    uint64_t base_pa = (uint64_t)(uintptr_t)hdr - g_hhdm_offset;
-    hdr->magic = 0;
-    for (uint64_t i = 0; i < pages; i++)
-        page_free(base_pa + i * PAGE_SIZE);
 }
 
 static void table_ref_inc(uint64_t pa)
@@ -614,6 +369,11 @@ void paging_apply_wx(void)
                    (uint64_t)(uintptr_t)__rodata_end,
                    PAGE_PRESENT | PAGE_GLOBAL | PAGE_NX);
 
+    /* .limine_requests: read-only, NX (page-isolated from .rodata). */
+    remap_4k_range((uint64_t)(uintptr_t)__limine_requests_start,
+                   (uint64_t)(uintptr_t)__limine_requests_end,
+                   PAGE_PRESENT | PAGE_GLOBAL | PAGE_NX);
+
     /* .data/.bss: writable, NX. */
     remap_4k_range((uint64_t)(uintptr_t)__data_start,
                    (uint64_t)(uintptr_t)__bss_end,
@@ -639,10 +399,107 @@ void paging_apply_wx(void)
         }
     }
 
+    /* Enable CR0.WP (Write Protect) so ring 0 cannot write to RO pages. */
+    uint64_t cr0;
+    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+    cr0 |= (1ULL << 16);
+    __asm__ volatile("mov %0, %%cr0" : : "r"(cr0) : "memory");
+
     /* Flush TLB via CR3 reload. */
     __asm__ volatile("mov %0, %%cr3" : : "r"(g_pml4_pa) : "memory");
 
     serial_write("wx remap ok\n");
+}
+
+__attribute__((noinline))
+static void wx_probe_ro_fn(void)
+{
+    __asm__ volatile("nop");
+}
+
+static uint8_t g_wx_exec_probe[16] __attribute__((aligned(16))) = {
+    0xFF, 0xE0 /* jmp *%rax */
+};
+
+static void wx_enforce_selftest(void)
+{
+    uint64_t err = 0;
+    uint64_t cr2 = 0;
+
+    /* 1. Attempt to write to .text (must fault: P=1, W=1). */
+    {
+        register uint64_t va_reg __asm__("r12") =
+            (uint64_t)(uintptr_t)wx_probe_ro_fn;
+        __asm__ volatile(
+            "mov %0, %%rdi\n\t"
+            "lea 1f(%%rip), %%rsi\n\t"
+            "call idt_pf_probe_begin\n\t"
+            "movb $0x90, (%0)\n\t"
+            "1:\n\t"
+            :
+            : "r"(va_reg)
+            : "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11",
+              "memory"
+        );
+        if (!idt_pf_probe_end(&err, &cr2) || (err & 0x3ULL) != 0x3ULL) {
+            serial_write("ERROR: W^X write-to-text did not fault\n");
+            serial_halt_forever();
+        }
+    }
+
+    /* 2. Attempt to execute .data (must fault when NX enabled: P=1, I/D=1). */
+    if (paging_nx_enabled()) {
+        register uint64_t va_reg __asm__("r12") =
+            (uint64_t)(uintptr_t)g_wx_exec_probe;
+        __asm__ volatile(
+            "mov %0, %%rdi\n\t"
+            "lea 1f(%%rip), %%rsi\n\t"
+            "call idt_pf_probe_begin\n\t"
+            "lea 1f(%%rip), %%rax\n\t"
+            "jmp *%0\n\t"
+            "1:\n\t"
+            :
+            : "r"(va_reg)
+            : "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11",
+              "memory"
+        );
+        if (!idt_pf_probe_end(&err, &cr2) || (err & 0x11ULL) != 0x11ULL) {
+            serial_write("ERROR: W^X exec-data did not fault\n");
+            serial_halt_forever();
+        }
+    }
+
+    serial_write("wx fault test ok\n");
+}
+
+static void user_as_teardown_selftest(void)
+{
+    struct alloc_stats before, after;
+    alloc_get_stats(&before);
+
+    uint64_t saved_cr3 = paging_pml4_phys();
+    uint64_t user_cr3 = paging_clone_kernel();
+    uint64_t user_pa = page_alloc();
+    if (!user_cr3 || !user_pa) {
+        serial_write("ERROR: user address space selftest alloc failed\n");
+        serial_halt_forever();
+    }
+
+    paging_activate(user_cr3);
+    if (paging_map_page(0x0000000000500000ULL, user_pa,
+                        PAGE_PRESENT | PAGE_USER | PAGE_WRITE) != 0) {
+        serial_write("ERROR: user address space selftest map failed\n");
+        serial_halt_forever();
+    }
+    paging_activate(saved_cr3);
+    paging_free_user_address_space(user_cr3);
+
+    alloc_get_stats(&after);
+    if (after.free_pages != before.free_pages) {
+        serial_write("ERROR: user address space teardown leaked pages\n");
+        serial_halt_forever();
+    }
+    serial_write("user address space teardown ok\n");
 }
 
 uint64_t paging_pml4_phys(void)
@@ -835,8 +692,8 @@ void paging_init(const struct bootinfo *info)
     }
 
     uint64_t max_phys_end = 0;
-    bump_allocator_init(info, kernel_phys_base, kernel_phys_size,
-                        &max_phys_end);
+    alloc_init(info, g_hhdm_offset, kernel_phys_base, kernel_phys_size,
+               &max_phys_end);
     enable_nx_support();
 
     /* ---------- Allocate page-table pages ---------- */
@@ -1169,6 +1026,9 @@ void paging_continuation(void)
     serial_write(" at 100 Hz\n");
 
     paging_apply_wx();
+    wx_enforce_selftest();
+    user_as_teardown_selftest();
+    alloc_selftest();
     serial_write("allocator ok\n");
 
 #if defined(ONYX_SELFTEST_BIG_KERNEL)
