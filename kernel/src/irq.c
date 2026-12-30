@@ -171,6 +171,11 @@ void irq_dispatch(struct trap_frame *frame)
          * kernel stack saved by user_enter/user_resume). */
         struct process *cur = process_current();
         if (cur && cur->state == PROCESS_STATE_RUNNING) {
+            if (cur->quantum_left > 1) {
+                cur->quantum_left--;
+                pic_send_eoi(0);
+                return;
+            }
             process_save_context(cur, frame);
             cur->ctx_valid = 1;
             cur->state = PROCESS_STATE_READY;

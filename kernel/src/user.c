@@ -4,6 +4,8 @@
 
 #include "user.h"
 #include "cpu.h"
+#include "fd.h"
+#include "idt.h"
 #include "paging.h"
 #include "process.h"
 #include "vfs.h"
@@ -207,8 +209,15 @@ static int user_load_elf(const struct vfs_file *file, struct user_program *prog)
         return -1;
     if (eh->e_ident[4] != 2 || eh->e_ident[5] != 1)
         return -1; /* ELF64 little-endian */
-    if (eh->e_type != 2 || eh->e_machine != 62)
-        return -1; /* ET_EXEC, x86-64 */
+    if (eh->e_type != 2 && eh->e_type != 3)
+        return -1; /* ET_EXEC or ET_DYN */
+    if (eh->e_machine != 62)
+        return -1; /* x86-64 */
+    uint64_t load_bias = 0;
+    if (eh->e_type == 3) {
+        load_bias = 0x0000000010000000ULL +
+                    (cpu_entropy64() & 0xFFFULL) * PAGE_SIZE_4K;
+    }
     if (eh->e_phentsize != sizeof(struct elf64_phdr) ||
         eh->e_phnum == 0 || eh->e_phnum > 16)
         return -1;
@@ -231,23 +240,26 @@ static int user_load_elf(const struct vfs_file *file, struct user_program *prog)
             continue;
         if ((ph->p_flags & PF_W) && (ph->p_flags & PF_X))
             return -1; /* Reject writable/executable segments (W^X). */
+        uint64_t vaddr = ph->p_vaddr + load_bias;
+        if (vaddr < ph->p_vaddr)
+            return -1;
         /* Reject unaligned virtual addresses. */
-        if (ph->p_vaddr & (PAGE_SIZE_4K - 1))
+        if (vaddr & (PAGE_SIZE_4K - 1))
             return -1;
-        /* Overflow guard for p_vaddr + p_memsz. */
-        if (ph->p_vaddr + ph->p_memsz < ph->p_vaddr)
+        /* Overflow guard for vaddr + p_memsz. */
+        if (vaddr + ph->p_memsz < vaddr)
             return -1;
-        if (ph->p_vaddr < 0x1000 || ph->p_vaddr >= USER_ADDR_LIMIT ||
-            ph->p_memsz > USER_ADDR_LIMIT - ph->p_vaddr)
+        if (vaddr < 0x1000 || vaddr >= USER_ADDR_LIMIT ||
+            ph->p_memsz > USER_ADDR_LIMIT - vaddr)
             return -1;
         if (ph->p_offset > file->size ||
             ph->p_filesz > file->size - ph->p_offset ||
             ph->p_filesz > ph->p_memsz)
             return -1;
 
-        uint64_t start = align_down(ph->p_vaddr);
-        uint64_t end = align_up(ph->p_vaddr + ph->p_memsz);
-        if (end < ph->p_vaddr || end > USER_ADDR_LIMIT)
+        uint64_t start = align_down(vaddr);
+        uint64_t end = align_up(vaddr + ph->p_memsz);
+        if (end < vaddr || end > USER_ADDR_LIMIT)
             return -1;
 
         /* Reject overlapping PT_LOAD segments. */
@@ -269,29 +281,31 @@ static int user_load_elf(const struct vfs_file *file, struct user_program *prog)
             /* Copy the intersection of this page with the segment's file
              * backing; remaining bytes stay zero (bss). */
             uint64_t page_end = va + PAGE_SIZE_4K;
-            uint64_t copy_lo = va > ph->p_vaddr ? va : ph->p_vaddr;
-            uint64_t seg_file_end = ph->p_vaddr + ph->p_filesz;
+            uint64_t copy_lo = va > vaddr ? va : vaddr;
+            uint64_t seg_file_end = vaddr + ph->p_filesz;
             uint64_t copy_hi = page_end < seg_file_end ?
                                page_end : seg_file_end;
             if (copy_hi > copy_lo) {
                 uint8_t *dst = (uint8_t *)(uintptr_t)
                     (paging_hhdm_offset() + pa + (copy_lo - va));
                 const uint8_t *src = image + ph->p_offset +
-                                     (copy_lo - ph->p_vaddr);
+                                     (copy_lo - vaddr);
                 memcpy(dst, src, (size_t)(copy_hi - copy_lo));
             }
         }
 
         loaded_segments++;
-        if ((ph->p_flags & PF_X) && eh->e_entry >= ph->p_vaddr &&
-            eh->e_entry < ph->p_vaddr + ph->p_memsz)
+        uint64_t entry_va = eh->e_entry + load_bias;
+        if ((ph->p_flags & PF_X) && entry_va >= vaddr &&
+            entry_va < vaddr + ph->p_memsz)
             entry_executable = 1;
     }
 
+    uint64_t final_entry = eh->e_entry + load_bias;
     if (loaded_segments == 0 || !entry_executable ||
-        eh->e_entry < 0x1000 || eh->e_entry >= USER_ADDR_LIMIT)
+        final_entry < 0x1000 || final_entry >= USER_ADDR_LIMIT)
         return -1;
-    prog->entry = eh->e_entry;
+    prog->entry = final_entry;
 
     /* Map the user stack (zeroed, writable, non-executable pages) at an
      * ASLR-randomized address with unmapped guard pages above and below. */
@@ -625,6 +639,123 @@ int64_t user_spawn(const char *path)
     }
 
     return (int64_t)proc->pid;
+}
+
+int64_t user_fork(const struct trap_frame *frame)
+{
+    struct process *parent = process_current();
+    if (!parent || !frame)
+        return -1;
+
+    struct process *child = process_create(parent->pid, parent->name);
+    if (!child)
+        return -1;
+
+    child->cr3 = paging_clone_user_space(parent->cr3);
+    if (!child->cr3) {
+        (void)process_free(child);
+        return -1;
+    }
+
+    if (parent->fd_table && child->fd_table)
+        (void)fd_table_clone(child->fd_table, parent->fd_table);
+
+    child->priority = parent->priority;
+    child->quantum_left = (uint8_t)(1U + child->priority);
+    child->entry = parent->entry;
+    child->user_stack_top = parent->user_stack_top;
+    child->argc = parent->argc;
+    child->envc = parent->envc;
+    child->argv_user = parent->argv_user;
+    child->envp_user = parent->envp_user;
+    child->fpu_valid = parent->fpu_valid;
+    if (parent->fpu_valid)
+        memcpy(child->fpu_state, parent->fpu_state, sizeof(child->fpu_state));
+
+    child->saved_ctx = *frame;
+    child->saved_ctx.rax = 0; /* Child returns 0 from fork(). */
+    child->ctx_valid = 1;
+    child->state = PROCESS_STATE_READY;
+
+    if (ready_enqueue(child) != 0) {
+        (void)process_free(child);
+        return -1;
+    }
+    return (int64_t)child->pid;
+}
+
+int user_exec_replace(const char *path, struct trap_frame *frame)
+{
+    struct process *cur = process_current();
+    if (!cur || !path || !frame)
+        return -1;
+
+    const struct vfs_file *file = vfs_find(path);
+    if (!file)
+        return -1;
+
+    uint64_t old_cr3 = cur->cr3;
+    uint64_t new_cr3 = paging_clone_kernel();
+    if (!new_cr3)
+        return -1;
+
+    paging_activate(new_cr3);
+
+    struct user_program prog;
+    memset(&prog, 0, sizeof(prog));
+    if (user_load_elf(file, &prog) != 0) {
+        paging_activate(old_cr3);
+        paging_free_user_address_space(new_cr3);
+        return -1;
+    }
+
+    const char *argv_strings[] = { path };
+    const char *env_strings[] = { "ONYX=1" };
+    if (user_layout_args(&prog, argv_strings, 1, env_strings, 1, cur) != 0) {
+        paging_activate(old_cr3);
+        paging_free_user_address_space(new_cr3);
+        return -1;
+    }
+
+    cur->cr3 = new_cr3;
+    cur->entry = prog.entry;
+    cur->user_stack_top = prog.stack_top;
+    cur->argc = 1;
+    cur->envc = 1;
+    cur->pending_signals = 0;
+    cur->fpu_valid = 0;
+
+    if (old_cr3 && old_cr3 != paging_kernel_pml4_phys())
+        paging_free_user_address_space(old_cr3);
+
+    /* Close FD_CLOEXEC descriptors on exec. */
+    if (cur->fd_table) {
+        for (int i = 0; i < PROC_FD_MAX; i++) {
+            if (cur->fd_table->entries[i].used &&
+                (cur->fd_table->entries[i].fd_flags & FD_CLOEXEC))
+                (void)fd_table_close(cur->fd_table, i);
+        }
+    }
+
+    frame->rax = 0;
+    frame->rbx = 0;
+    frame->rcx = 0;
+    frame->rdx = 0;
+    frame->rsi = 0;
+    frame->rdi = 0;
+    frame->rbp = 0;
+    frame->r8 = 0;
+    frame->r9 = 0;
+    frame->r10 = 0;
+    frame->r11 = 0;
+    frame->r12 = 0;
+    frame->r13 = 0;
+    frame->r14 = 0;
+    frame->r15 = 0;
+    frame->rip = prog.entry;
+    frame->rsp = prog.stack_top;
+    frame->rflags = 0x202;
+    return 0;
 }
 
 int user_run(const struct bootinfo *info)

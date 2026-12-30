@@ -101,6 +101,40 @@ uint64_t cpu_entropy64(void)
     return canary_value();
 }
 
+void cpu_enable_fpu_sse(void)
+{
+    uint64_t cr0, cr4;
+    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+    cr0 &= ~(1ULL << 2); /* Clear EM */
+    cr0 |= (1ULL << 1);  /* Set MP */
+    cr0 |= (1ULL << 5);  /* Set NE */
+    __asm__ volatile("mov %0, %%cr0" : : "r"(cr0) : "memory");
+
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    cr4 |= (1ULL << 9);  /* OSFXSR */
+    cr4 |= (1ULL << 10); /* OSXMMEXCPT */
+    __asm__ volatile("mov %0, %%cr4" : : "r"(cr4) : "memory");
+
+    __asm__ volatile("fninit");
+    serial_write("fpu/sse ok\n");
+}
+
+void cpu_fpu_save(void *buf512)
+{
+    __asm__ volatile("fxsave (%0)" : : "r"(buf512) : "memory");
+}
+
+void cpu_fpu_restore(const void *buf512)
+{
+    __asm__ volatile("fxrstor (%0)" : : "r"(buf512) : "memory");
+}
+
+void cpu_fpu_init_state(void *buf512)
+{
+    __asm__ volatile("fninit");
+    cpu_fpu_save(buf512);
+}
+
 uint64_t __stack_chk_guard = 0;
 
 void cpu_init_canary(void)

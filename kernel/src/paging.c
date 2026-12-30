@@ -184,7 +184,8 @@ static void table_ref_dec(uint64_t pa)
 
 /* ---------- Page-table walk helpers ---------- */
 
-static uint64_t *pte_walk(uint64_t va, uint64_t flags, int create)
+static uint64_t *pte_walk_in(struct page_table *root, uint64_t va,
+                              uint64_t flags, int create)
 {
     uint64_t indices[4] = {
         (va >> 39) & 0x1ff,
@@ -192,7 +193,7 @@ static uint64_t *pte_walk(uint64_t va, uint64_t flags, int create)
         (va >> 21) & 0x1ff,
         (va >> 12) & 0x1ff,
     };
-    struct page_table *tables[4] = { g_pml4, 0, 0, 0 };
+    struct page_table *tables[4] = { root, 0, 0, 0 };
     uint64_t *entries[4] = { 0, 0, 0, 0 };
 
     for (int level = 0; level < 4; level++) {
@@ -222,6 +223,27 @@ static uint64_t *pte_walk(uint64_t va, uint64_t flags, int create)
     }
 
     return entries[3];
+}
+
+static uint64_t *pte_walk(uint64_t va, uint64_t flags, int create)
+{
+    return pte_walk_in(g_pml4, va, flags, create);
+}
+
+static int paging_map_page_in(struct page_table *root, uint64_t va,
+                              uint64_t pa, uint64_t flags)
+{
+    if (!root || (va & (PAGE_SIZE - 1)) || (pa & (PAGE_SIZE - 1)))
+        return -1;
+
+    uint64_t *pte = pte_walk_in(root, va, flags, 1);
+    if (pte == 0)
+        return -1;
+    uint64_t previous = *pte;
+    *pte = (pa & PTE_ADDR_MASK) | (flags & ~PTE_ADDR_MASK) | PAGE_PRESENT;
+    if (root == g_pml4 && (previous & PAGE_PRESENT))
+        __asm__ volatile("invlpg (%0)" : : "r"(va) : "memory");
+    return 0;
 }
 
 int paging_map_page(uint64_t va, uint64_t pa, uint64_t flags)
@@ -524,6 +546,59 @@ uint64_t paging_clone_kernel(void)
     for (int i = 0; i < PT_ENTRIES; i++)
         newt->entries[i] = g_kernel_pml4->entries[i];
     return new_pa;
+}
+
+uint64_t paging_clone_user_space(uint64_t src_cr3)
+{
+    if (!src_cr3)
+        return 0;
+    uint64_t dst_cr3 = paging_clone_kernel();
+    if (!dst_cr3)
+        return 0;
+
+    struct page_table *src_pml4 = pt_from_pa(src_cr3);
+    struct page_table *dst_pml4 = pt_from_pa(dst_cr3);
+
+    for (uint64_t i4 = 0; i4 < 256; i4++) {
+        uint64_t e4 = src_pml4->entries[i4];
+        if (!(e4 & PAGE_PRESENT) || (e4 & PAGE_HUGE))
+            continue;
+        struct page_table *pdpt = pt_from_pa(e4 & PTE_ADDR_MASK);
+        for (uint64_t i3 = 0; i3 < PT_ENTRIES; i3++) {
+            uint64_t e3 = pdpt->entries[i3];
+            if (!(e3 & PAGE_PRESENT) || (e3 & PAGE_HUGE))
+                continue;
+            struct page_table *pd = pt_from_pa(e3 & PTE_ADDR_MASK);
+            for (uint64_t i2 = 0; i2 < PT_ENTRIES; i2++) {
+                uint64_t e2 = pd->entries[i2];
+                if (!(e2 & PAGE_PRESENT) || (e2 & PAGE_HUGE))
+                    continue;
+                struct page_table *pt = pt_from_pa(e2 & PTE_ADDR_MASK);
+                for (uint64_t i1 = 0; i1 < PT_ENTRIES; i1++) {
+                    uint64_t e1 = pt->entries[i1];
+                    if (!(e1 & PAGE_PRESENT) || !(e1 & PAGE_USER))
+                        continue;
+                    uint64_t va = (i4 << 39) | (i3 << 30) | (i2 << 21) | (i1 << 12);
+                    uint64_t src_pa = e1 & PTE_ADDR_MASK;
+                    uint64_t dst_pa = page_alloc();
+                    if (!dst_pa) {
+                        paging_free_user_address_space(dst_cr3);
+                        return 0;
+                    }
+                    memcpy((void *)(uintptr_t)(g_hhdm_offset + dst_pa),
+                           (const void *)(uintptr_t)(g_hhdm_offset + src_pa),
+                           PAGE_SIZE);
+                    uint64_t flags = e1 & ~PTE_ADDR_MASK;
+                    if (paging_map_page_in(dst_pml4, va, dst_pa, flags) != 0) {
+                        page_free(dst_pa);
+                        paging_free_user_address_space(dst_cr3);
+                        return 0;
+                    }
+                }
+            }
+        }
+    }
+    return dst_cr3;
 }
 
 void paging_activate(uint64_t cr3_pa)

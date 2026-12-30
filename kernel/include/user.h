@@ -18,6 +18,14 @@ int user_run(const struct bootinfo *info);
 int64_t user_spawn(const char *path);
 void syscall_reset(void);
 
+struct trap_frame;
+
+/* Fork the current process, returning child pid in parent or -1 on error. */
+int64_t user_fork(const struct trap_frame *frame);
+
+/* Replace current process image with ELF at path and update trap_frame. */
+int user_exec_replace(const char *path, struct trap_frame *frame);
+
 /* Helpers used by the syscall dispatcher. */
 int user_copy_string(uint64_t user_va, char *dst, size_t cap);
 int user_validate(uint64_t user_va, size_t len, int write);

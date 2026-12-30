@@ -55,6 +55,7 @@ void kmain(void)
 
     cpu_detect_smep_smap();
     cpu_enable_smep_smap();
+    cpu_enable_fpu_sse();
     cpu_init_canary();
 
     struct bootinfo info;

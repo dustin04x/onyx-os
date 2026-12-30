@@ -55,6 +55,59 @@ int main(int argc, char **argv, char **envp)
     print_uint((uint64_t)status);
     puts("\n");
 
+    /* Phase 1.2 verification: pipe, dup2, chdir/getcwd, fork+wait, SIGKILL. */
+    int pfds[2];
+    if (pipe(pfds) != 0) {
+        puts("ring3: pipe failed\n");
+        return 1;
+    }
+    int dupfd = (int)dup2(pfds[1], 10);
+    if (dupfd != 10) {
+        puts("ring3: dup2 failed\n");
+        return 1;
+    }
+    if (write(10, "pipe-ok", 7) != 7) {
+        puts("ring3: pipe write failed\n");
+        return 1;
+    }
+    char pbuf[16];
+    long pr = read(pfds[0], pbuf, 7);
+    pbuf[pr > 0 ? pr : 0] = '\0';
+    close(10);
+    close(pfds[0]);
+    close(pfds[1]);
+    if (pr != 7 || strcmp(pbuf, "pipe-ok") != 0) {
+        puts("ring3: pipe round-trip failed\n");
+        return 1;
+    }
+
+    if (mkdir("/wdir") != 0 || chdir("/wdir") != 0) {
+        puts("ring3: mkdir/chdir failed\n");
+        return 1;
+    }
+    char cwdbuf[64];
+    if (getcwd(cwdbuf, sizeof(cwdbuf)) < 0 || strcmp(cwdbuf, "/wdir") != 0) {
+        puts("ring3: getcwd failed\n");
+        return 1;
+    }
+    (void)chdir("..");
+    (void)rmdir("/wdir");
+
+    long fpid = fork();
+    if (fpid < 0) {
+        puts("ring3: fork failed\n");
+        return 1;
+    }
+    if (fpid == 0) {
+        sys_exit(7);
+    }
+    long fstatus = wait(fpid);
+    if (fstatus != 7) {
+        puts("ring3: fork/wait status mismatch\n");
+        return 1;
+    }
+    puts("ring3: phase1.2 pipe/dup2/chdir/fork ok\n");
+
     puts("ring3: init exiting with status 42\n");
     return 42;
 }

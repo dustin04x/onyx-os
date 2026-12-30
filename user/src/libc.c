@@ -326,3 +326,58 @@ void free(void *p)
     (void)p;
     /* bump arena: no-op */
 }
+
+long fork(void)
+{
+    return syscall0(SYS_FORK);
+}
+
+long exec(const char *path)
+{
+    return syscall1(SYS_EXEC, (long)path);
+}
+
+long setpgid(long pid, long pgid)
+{
+    return syscall2(SYS_SETPGID, pid, pgid);
+}
+
+long getpgid(long pid)
+{
+    return syscall1(SYS_GETPGID, pid);
+}
+
+long kill(long pid, int sig)
+{
+    return syscall2(SYS_KILL, pid, (long)sig);
+}
+
+long dup(int oldfd)
+{
+    return syscall1(SYS_DUP, oldfd);
+}
+
+long dup2(int oldfd, int newfd)
+{
+    return syscall2(SYS_DUP2, oldfd, newfd);
+}
+
+long pipe(int fds[2])
+{
+    return syscall1(SYS_PIPE, (long)fds);
+}
+
+long fcntl(int fd, int cmd, long arg)
+{
+    return syscall3(SYS_FCNTL, fd, cmd, arg);
+}
+
+long chdir(const char *path)
+{
+    return syscall1(SYS_CHDIR, (long)path);
+}
+
+long getcwd(char *buf, size_t size)
+{
+    return syscall2(SYS_GETCWD, (long)buf, (long)size);
+}

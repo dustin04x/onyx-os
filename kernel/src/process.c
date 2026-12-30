@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 #include "fd.h"
+#include "cpu.h"
 #include "mem.h"
 #include "paging.h"
 #include "process.h"
@@ -41,7 +42,34 @@ struct process *ready_dequeue(void)
 {
     if (!g_initialized || g_ready_count == 0)
         return NULL;
-    struct process *proc = g_ready[g_ready_head];
+
+    /* Priority round-robin: pick the earliest READY process with the highest
+     * priority value. */
+    int best_offset = -1;
+    int best_prio = -1;
+    for (int i = 0; i < g_ready_count; i++) {
+        int slot = (g_ready_head + i) % READY_MAX;
+        struct process *cand = g_ready[slot];
+        if (!cand || cand->state != PROCESS_STATE_READY)
+            continue;
+        if ((int)cand->priority > best_prio) {
+            best_prio = (int)cand->priority;
+            best_offset = i;
+        }
+    }
+    if (best_offset < 0) {
+        g_ready_count = 0;
+        return NULL;
+    }
+
+    int chosen_slot = (g_ready_head + best_offset) % READY_MAX;
+    struct process *proc = g_ready[chosen_slot];
+    for (int i = best_offset; i > 0; i--) {
+        int dst = (g_ready_head + i) % READY_MAX;
+        int src = (g_ready_head + i - 1) % READY_MAX;
+        g_ready[dst] = g_ready[src];
+    }
+    g_ready[g_ready_head] = NULL;
     g_ready_head = (g_ready_head + 1) % READY_MAX;
     g_ready_count--;
     return proc;
@@ -110,6 +138,12 @@ static int process_slot_blank(const struct process *p)
            p->kstack_base == 0 &&
            p->kstack_pages == 0 &&
            p->wait_pid == 0 &&
+           p->pgid == 0 &&
+           p->pending_signals == 0 &&
+           p->priority == 0 &&
+           p->quantum_left == 0 &&
+           p->fpu_valid == 0 &&
+           p->cwd[0] == '\0' &&
            p->saved_ctx.r15 == 0 &&
            p->saved_ctx.rip == 0 &&
            p->ctx_valid == 0;
@@ -163,6 +197,20 @@ struct process *process_create(uint64_t ppid, const char *name)
     }
     slot->pid = pid;
     slot->ppid = ppid;
+    slot->pgid = pid;
+    if (ppid != PROCESS_PID_INVALID) {
+        struct process *parent = process_find(ppid);
+        if (parent) {
+            slot->pgid = parent->pgid;
+            memcpy(slot->cwd, parent->cwd, sizeof(slot->cwd));
+        }
+    }
+    if (slot->cwd[0] == '\0') {
+        slot->cwd[0] = '/';
+        slot->cwd[1] = '\0';
+    }
+    slot->priority = PROC_PRIO_DEFAULT;
+    slot->quantum_left = (uint8_t)(1U + slot->priority);
     slot->state = PROCESS_STATE_READY;
     process_set_name(slot, name);
 
@@ -230,9 +278,16 @@ int process_enter(struct process *proc)
         return -1;
     proc->state = PROCESS_STATE_RUNNING;
     proc->wait_pid = 0;
+    proc->quantum_left = (uint8_t)(1U + proc->priority);
     g_current = proc;
     if (proc->cr3 != 0)
         paging_activate(proc->cr3);
+    if (proc->fpu_valid)
+        cpu_fpu_restore(proc->fpu_state);
+    else {
+        cpu_fpu_init_state(proc->fpu_state);
+        proc->fpu_valid = 1;
+    }
     return 0;
 }
 
@@ -268,6 +323,63 @@ void process_save_context(struct process *proc, const struct trap_frame *frame)
         return;
     proc->saved_ctx = *frame;
     proc->ctx_valid = 1;
+    cpu_fpu_save(proc->fpu_state);
+    proc->fpu_valid = 1;
+}
+
+static void process_terminate(struct process *proc, int64_t status)
+{
+    proc->state = PROCESS_STATE_EXITED;
+    proc->exit_status = status;
+    if (proc->ppid != PROCESS_PID_INVALID) {
+        struct process *parent = process_find(proc->ppid);
+        if (parent && parent->state == PROCESS_STATE_WAITING &&
+            parent->wait_pid == proc->pid) {
+            parent->saved_ctx.rax = (uint64_t)status;
+            parent->ctx_valid = 1;
+            parent->state = PROCESS_STATE_READY;
+            (void)ready_enqueue(parent);
+        }
+    }
+}
+
+int process_send_signal(int64_t target, int sig)
+{
+    if (!g_initialized)
+        return -1;
+    if (sig != SIGKILL && sig != SIGTERM && sig != SIGSTOP &&
+        sig != SIGCONT && sig != SIGSEGV)
+        return -1;
+
+    int delivered = 0;
+    for (int i = 0; i < MAX_PROCESSES; i++) {
+        struct process *p = &g_processes[i];
+        if (p->state == PROCESS_STATE_UNUSED || p->state == PROCESS_STATE_EXITED)
+            continue;
+        int match = (target > 0 && p->pid == (uint64_t)target) ||
+                    (target < -1 && p->pgid == (uint64_t)(-target));
+        if (!match)
+            continue;
+        delivered = 1;
+
+        if (sig == SIGSTOP) {
+            if (p->state == PROCESS_STATE_READY || p->state == PROCESS_STATE_RUNNING)
+                p->state = PROCESS_STATE_STOPPED;
+        } else if (sig == SIGCONT) {
+            if (p->state == PROCESS_STATE_STOPPED) {
+                p->state = PROCESS_STATE_READY;
+                (void)ready_enqueue(p);
+            }
+        } else if (sig == SIGKILL) {
+            if (p != g_current)
+                process_terminate(p, 128 + SIGKILL);
+            else
+                p->pending_signals |= (1U << SIGKILL);
+        } else {
+            p->pending_signals |= (1U << (unsigned)sig);
+        }
+    }
+    return delivered ? 0 : -1;
 }
 
 void process_wake(struct process *proc)
@@ -287,6 +399,12 @@ int64_t scheduler(void)
         struct process *p = ready_dequeue();
         if (!p)
             break;
+        if (p->pending_signals & ((1U << SIGKILL) | (1U << SIGTERM))) {
+            int sig = (p->pending_signals & (1U << SIGKILL)) ? SIGKILL : SIGTERM;
+            process_terminate(p, 128 + sig);
+            last_status = 128 + sig;
+            continue;
+        }
         if (process_enter(p) != 0)
             continue;
 
@@ -339,7 +457,8 @@ int process_table_check(void)
         if (p->state != PROCESS_STATE_READY &&
             p->state != PROCESS_STATE_RUNNING &&
             p->state != PROCESS_STATE_EXITED &&
-            p->state != PROCESS_STATE_WAITING)
+            p->state != PROCESS_STATE_WAITING &&
+            p->state != PROCESS_STATE_STOPPED)
             return -1;
         if (p->pid == PROCESS_PID_INVALID)
             return -1;

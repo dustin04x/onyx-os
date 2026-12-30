@@ -33,12 +33,25 @@
 #define SYS_TRACE      18
 #define SYS_SPAWN   19
 #define SYS_WAIT    20
+#define SYS_FORK    21
+#define SYS_EXEC    22
+#define SYS_SETPGID 23
+#define SYS_GETPGID 24
+#define SYS_KILL    25
+#define SYS_DUP     26
+#define SYS_DUP2    27
+#define SYS_PIPE    28
+#define SYS_FCNTL   29
+#define SYS_CHDIR   30
+#define SYS_GETCWD  31
 
 #define ENOSYS 38
 #define EBADF  9
 #define ECHILD 10
+#define EPIPE  32
 #define EINVAL 22
 #define ENOENT 2
+#define ESRCH  3
 #define EACCES 13
 #define EEXIST 17
 #define ENOTDIR 20
@@ -58,6 +71,22 @@ static struct fd_table *current_fd_table(void)
     return g_global_fd_table;
 }
 
+static const char *current_cwd(void)
+{
+    struct process *p = process_current();
+    if (p && p->cwd[0] == '/')
+        return p->cwd;
+    return "/";
+}
+
+static int copy_and_resolve_path(uint64_t path_va, char *out, size_t cap)
+{
+    char raw[VFS_PATH_MAX];
+    if (user_copy_string(path_va, raw, sizeof(raw)) != 0)
+        return -EINVAL;
+    return vfs_resolve_path(current_cwd(), raw, out, cap);
+}
+
 static void reset_fds(void)
 {
     fd_table_reset(g_global_fd_table);
@@ -65,22 +94,6 @@ static void reset_fds(void)
 
 static int64_t sys_write(uint64_t fd, uint64_t buf, uint64_t len)
 {
-    if (fd == 1 || fd == 2) {
-        /* stdout/stderr: write to the serial console. */
-        if (len == 0)
-            return 0;
-        if (user_validate(buf, (size_t)len, 0) != 0)
-            return -EFAULT;
-        for (uint64_t i = 0; i < len; i++) {
-            char c;
-            if (user_copy_from_user(&c, buf + i, 1) != 0)
-                return -EFAULT;
-            serial_putc(c);
-        }
-        return (int64_t)len;
-    }
-
-    /* File-descriptor-backed write: look up the fd and write to the file. */
     struct fd_table *t = current_fd_table();
     if (fd >= PROC_FD_MAX || !t->entries[fd].used)
         return -EBADF;
@@ -91,9 +104,42 @@ static int64_t sys_write(uint64_t fd, uint64_t buf, uint64_t len)
     if (user_validate(buf, (size_t)len, 0) != 0)
         return -EFAULT;
 
+    if (t->entries[fd].kind == FD_KIND_CONSOLE) {
+        for (uint64_t i = 0; i < len; i++) {
+            char c;
+            if (user_copy_from_user(&c, buf + i, 1) != 0)
+                return -EFAULT;
+            serial_putc(c);
+        }
+        return (int64_t)len;
+    }
+
+    if (t->entries[fd].kind == FD_KIND_PIPE_W) {
+        struct pipe_buf *p = t->entries[fd].pipe;
+        if (!p || p->readers == 0)
+            return -EPIPE;
+        uint64_t written = 0;
+        while (written < len && p->count < PIPE_BUF_SIZE) {
+            char c;
+            if (user_copy_from_user(&c, buf + written, 1) != 0)
+                return -EFAULT;
+            p->data[p->tail] = (uint8_t)c;
+            p->tail = (p->tail + 1) % PIPE_BUF_SIZE;
+            p->count++;
+            written++;
+        }
+        return (int64_t)written;
+    }
+
+    if (t->entries[fd].kind != FD_KIND_FILE)
+        return -EBADF;
+
     const struct vfs_file *file = t->entries[fd].file;
     if (!file)
         return -EBADF;
+
+    if (t->entries[fd].oflags & O_APPEND)
+        t->entries[fd].offset = file->size;
 
     /* Copy from user space in page-sized chunks and write at the fd offset. */
     char kbuf[PAGE_SIZE_4K];
@@ -118,7 +164,7 @@ static int64_t sys_write(uint64_t fd, uint64_t buf, uint64_t len)
 static int64_t sys_open(uint64_t path_va, uint64_t flags)
 {
     char path[VFS_PATH_MAX];
-    if (user_copy_string(path_va, path, sizeof(path)) != 0)
+    if (copy_and_resolve_path(path_va, path, sizeof(path)) != 0)
         return -EINVAL;
     /* Only the low access bits and the creation/modification flags we
      * implement are allowed. */
@@ -154,10 +200,43 @@ static int64_t sys_read(uint64_t fd, uint64_t buf, uint64_t len)
     struct fd_table *t = current_fd_table();
     if (fd >= PROC_FD_MAX || !t->entries[fd].used)
         return -EBADF;
+    if ((t->entries[fd].oflags & O_ACCMODE) == O_WRONLY)
+        return -EBADF;
     if (len == 0)
         return 0;
+
+    if (t->entries[fd].kind == FD_KIND_CONSOLE) {
+        if (user_validate(buf, 1, 1) != 0)
+            return -EFAULT;
+        char c = (char)serial_getc();
+        if (user_copy_to_user(buf, &c, 1) != 0)
+            return -EFAULT;
+        return 1;
+    }
+
+    if (t->entries[fd].kind == FD_KIND_PIPE_R) {
+        struct pipe_buf *p = t->entries[fd].pipe;
+        if (!p)
+            return -EBADF;
+        if (user_validate(buf, (size_t)len, 1) != 0)
+            return -EFAULT;
+        uint64_t read_n = 0;
+        while (read_n < len && p->count > 0) {
+            char c = (char)p->data[p->head];
+            p->head = (p->head + 1) % PIPE_BUF_SIZE;
+            p->count--;
+            if (user_copy_to_user(buf + read_n, &c, 1) != 0)
+                return -EFAULT;
+            read_n++;
+        }
+        return (int64_t)read_n;
+    }
+
+    if (t->entries[fd].kind != FD_KIND_FILE)
+        return -EBADF;
+
     const struct vfs_file *file = t->entries[fd].file;
-    if (t->entries[fd].offset >= file->size)
+    if (!file || t->entries[fd].offset >= file->size)
         return 0;
     uint64_t avail = file->size - t->entries[fd].offset;
     uint64_t n = len < avail ? len : avail;
@@ -184,7 +263,7 @@ static int64_t sys_close(uint64_t fd)
 static int64_t sys_stat(uint64_t path_va, uint64_t stat_va)
 {
     char path[VFS_PATH_MAX];
-    if (user_copy_string(path_va, path, sizeof(path)) != 0)
+    if (copy_and_resolve_path(path_va, path, sizeof(path)) != 0)
         return -EINVAL;
     if (user_validate(stat_va, sizeof(struct onyx_stat), 1) != 0)
         return -EFAULT;
@@ -200,7 +279,7 @@ static int64_t sys_stat(uint64_t path_va, uint64_t stat_va)
 static int64_t sys_mkdir(uint64_t path_va)
 {
     char path[VFS_PATH_MAX];
-    if (user_copy_string(path_va, path, sizeof(path)) != 0)
+    if (copy_and_resolve_path(path_va, path, sizeof(path)) != 0)
         return -EINVAL;
     return ramfs_mkdir(path);
 }
@@ -208,7 +287,7 @@ static int64_t sys_mkdir(uint64_t path_va)
 static int64_t sys_unlink(uint64_t path_va)
 {
     char path[VFS_PATH_MAX];
-    if (user_copy_string(path_va, path, sizeof(path)) != 0)
+    if (copy_and_resolve_path(path_va, path, sizeof(path)) != 0)
         return -EINVAL;
     return ramfs_unlink(path);
 }
@@ -216,7 +295,7 @@ static int64_t sys_unlink(uint64_t path_va)
 static int64_t sys_rmdir(uint64_t path_va)
 {
     char path[VFS_PATH_MAX];
-    if (user_copy_string(path_va, path, sizeof(path)) != 0)
+    if (copy_and_resolve_path(path_va, path, sizeof(path)) != 0)
         return -EINVAL;
     return ramfs_rmdir(path);
 }
@@ -346,11 +425,158 @@ void syscall_dispatch(struct trap_frame *frame)
         break;
     case SYS_SPAWN: {
         char path[VFS_PATH_MAX];
-        if (user_copy_string(frame->rdi, path, sizeof(path)) != 0) {
+        if (copy_and_resolve_path(frame->rdi, path, sizeof(path)) != 0) {
             ret = -EINVAL;
             break;
         }
         ret = user_spawn(path);
+        break;
+    }
+    case SYS_FORK:
+        ret = user_fork(frame);
+        break;
+    case SYS_EXEC: {
+        char path[VFS_PATH_MAX];
+        if (copy_and_resolve_path(frame->rdi, path, sizeof(path)) != 0) {
+            ret = -EINVAL;
+            break;
+        }
+        if (user_exec_replace(path, frame) == 0) {
+            trace_record(num, frame->rdi, frame->rsi, frame->rdx, 0);
+            return; /* Preserve zeroed GPRs and new rip/rsp in frame. */
+        }
+        ret = -ENOENT;
+        break;
+    }
+    case SYS_SETPGID: {
+        struct process *cur = process_current();
+        uint64_t pid = frame->rdi ? frame->rdi : (cur ? cur->pid : 0);
+        uint64_t pgid = frame->rsi ? frame->rsi : pid;
+        struct process *target = process_find(pid);
+        if (!target) {
+            ret = -ESRCH;
+            break;
+        }
+        target->pgid = pgid;
+        ret = 0;
+        break;
+    }
+    case SYS_GETPGID: {
+        struct process *cur = process_current();
+        uint64_t pid = frame->rdi ? frame->rdi : (cur ? cur->pid : 0);
+        struct process *target = process_find(pid);
+        ret = target ? (int64_t)target->pgid : -ESRCH;
+        break;
+    }
+    case SYS_KILL: {
+        int64_t target = (int64_t)frame->rdi;
+        int sig = (int)frame->rsi;
+        if (process_send_signal(target, sig) != 0) {
+            ret = -ESRCH;
+            break;
+        }
+        struct process *cur = process_current();
+        if (cur && (cur->pending_signals & ((1U << SIGKILL) | (1U << SIGTERM)))) {
+            int fatal = (cur->pending_signals & (1U << SIGKILL)) ? SIGKILL : SIGTERM;
+            (void)process_exit_current(128 + fatal);
+            g_user_exit_status = 128 + fatal;
+            user_exit_asm();
+        }
+        ret = 0;
+        break;
+    }
+    case SYS_DUP: {
+        int fd = fd_table_dup(current_fd_table(), (int)frame->rdi, 0);
+        ret = fd >= 0 ? fd : -EBADF;
+        break;
+    }
+    case SYS_DUP2: {
+        int fd = fd_table_dup2(current_fd_table(), (int)frame->rdi, (int)frame->rsi);
+        ret = fd >= 0 ? fd : -EBADF;
+        break;
+    }
+    case SYS_PIPE: {
+        int fds[2] = { -1, -1 };
+        if (user_validate(frame->rdi, sizeof(fds), 1) != 0) {
+            ret = -EFAULT;
+            break;
+        }
+        if (fd_table_pipe(current_fd_table(), &fds[0], &fds[1]) != 0) {
+            ret = -EMFILE;
+            break;
+        }
+        if (user_copy_to_user(frame->rdi, fds, sizeof(fds)) != 0) {
+            (void)fd_table_close(current_fd_table(), fds[0]);
+            (void)fd_table_close(current_fd_table(), fds[1]);
+            ret = -EFAULT;
+            break;
+        }
+        ret = 0;
+        break;
+    }
+    case SYS_FCNTL: {
+        struct fd_table *t = current_fd_table();
+        int fd = (int)frame->rdi;
+        int cmd = (int)frame->rsi;
+        uint64_t arg = frame->rdx;
+        if (fd < 0 || fd >= PROC_FD_MAX || !t->entries[fd].used) {
+            ret = -EBADF;
+            break;
+        }
+        if (cmd == F_DUPFD) {
+            int nfd = fd_table_dup(t, fd, (int)arg);
+            ret = nfd >= 0 ? nfd : -EBADF;
+        } else if (cmd == F_GETFD) {
+            ret = (int64_t)t->entries[fd].fd_flags;
+        } else if (cmd == F_SETFD) {
+            t->entries[fd].fd_flags = (uint32_t)(arg & FD_CLOEXEC);
+            ret = 0;
+        } else if (cmd == F_GETFL) {
+            ret = (int64_t)t->entries[fd].oflags;
+        } else if (cmd == F_SETFL) {
+            t->entries[fd].oflags = (t->entries[fd].oflags & O_ACCMODE) |
+                                    ((uint32_t)arg & O_APPEND);
+            ret = 0;
+        } else {
+            ret = -EINVAL;
+        }
+        break;
+    }
+    case SYS_CHDIR: {
+        struct process *cur = process_current();
+        char path[VFS_PATH_MAX];
+        if (!cur || copy_and_resolve_path(frame->rdi, path, sizeof(path)) != 0) {
+            ret = -EINVAL;
+            break;
+        }
+        if (!ramfs_is_dir(path)) {
+            ret = -ENOTDIR;
+            break;
+        }
+        size_t i = 0;
+        while (path[i] && i + 1 < sizeof(cur->cwd)) {
+            cur->cwd[i] = path[i];
+            i++;
+        }
+        cur->cwd[i] = '\0';
+        ret = 0;
+        break;
+    }
+    case SYS_GETCWD: {
+        const char *cwd = current_cwd();
+        size_t len = 0;
+        while (cwd[len])
+            len++;
+        len++;
+        if (frame->rsi < len) {
+            ret = -EINVAL;
+            break;
+        }
+        if (user_copy_to_user(frame->rdi, cwd, len) != 0) {
+            ret = -EFAULT;
+            break;
+        }
+        ret = (int64_t)frame->rdi;
         break;
     }
     case SYS_WAIT: {

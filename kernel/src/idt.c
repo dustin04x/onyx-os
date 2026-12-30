@@ -5,7 +5,9 @@
 #include "cpu.h"
 #include "idt.h"
 #include "irq.h"
+#include "process.h"
 #include "serial.h"
+#include "user.h"
 
 struct idt_entry {
     uint16_t offset_low;
@@ -130,6 +132,26 @@ static void print_hex_field(const char *name, uint64_t value)
 
 void trap_dispatch(struct trap_frame *f)
 {
+    if ((f->cs & 3) == 3) {
+        struct process *cur = process_current();
+        serial_write("ring3: pid=");
+        serial_write_dec(cur ? cur->pid : 0);
+        serial_write(" killed by SIGSEGV vector=");
+        serial_write_dec(f->vector);
+        serial_write(" err=");
+        serial_write_hex(f->error_code);
+        serial_write(" rip=");
+        serial_write_hex(f->rip);
+        if (f->vector == 14) {
+            serial_write(" cr2=");
+            serial_write_hex(read_cr2());
+        }
+        serial_write("\n");
+        (void)process_exit_current(128 + SIGSEGV);
+        g_user_exit_status = 128 + SIGSEGV;
+        user_exit_asm();
+    }
+
     serial_write("EXCEPTION: vector=");
     serial_write_dec(f->vector);
     serial_write(" error=");

@@ -46,8 +46,13 @@ void vfs_print_listing(void);
  * or -ENAMETOOLONG. Caller must have copied the path from userspace. */
 int vfs_stat(const char *path, struct onyx_stat *st);
 
+/* Resolve relative/./.. paths and symlinks against cwd. */
+int vfs_resolve_path(const char *cwd, const char *input, char *out, size_t cap);
+
 /* Ramfs (writable in-memory files backed by the page allocator). */
 int ramfs_create(const char *path);
+int ramfs_symlink(const char *target, const char *linkpath);
+int ramfs_is_dir(const char *path);
 int ramfs_write(const char *path, const void *data, uint64_t len, uint64_t offset);
 int ramfs_read(const char *path, void *buf, uint64_t len, uint64_t offset, uint64_t *out_n);
 int ramfs_mkdir(const char *path);

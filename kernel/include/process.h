@@ -35,7 +35,18 @@ enum process_state {
     PROCESS_STATE_EXITED  = 3,
     /* Blocked in sys_wait() until the waited-for child exits. */
     PROCESS_STATE_WAITING = 4,
+    /* Stopped by SIGSTOP until SIGCONT. */
+    PROCESS_STATE_STOPPED = 5,
 };
+
+#define PROC_PRIO_MAX 3
+#define PROC_PRIO_DEFAULT 1
+
+#define SIGKILL 9
+#define SIGSEGV 11
+#define SIGTERM 15
+#define SIGCONT 18
+#define SIGSTOP 19
 
 struct fd_table; /* defined by the per-process fd table work (PR4) */
 
@@ -82,6 +93,15 @@ struct process {
     /* pid a WAITING process is blocked on; meaningful only while state ==
      * PROCESS_STATE_WAITING. */
     uint64_t wait_pid;
+
+    /* Preemptive priority scheduling, process group, signals, cwd, FPU/SSE. */
+    uint64_t pgid;
+    uint32_t pending_signals;
+    uint8_t priority;
+    uint8_t quantum_left;
+    int fpu_valid;
+    uint8_t fpu_state[512] __attribute__((aligned(16)));
+    char cwd[256];
 };
 
 /* Reset the process table and current pointer. Must run once during kernel
@@ -129,6 +149,9 @@ int64_t scheduler(void);
 /* Save the current ring-3 trap frame into proc so it can be resumed later.
  * Called from the syscall dispatcher while proc is current. */
 void process_save_context(struct process *proc, const struct trap_frame *frame);
+
+/* Send a signal to pid (or -pgid when pid < -1). Returns 0 or -1. */
+int process_send_signal(int64_t target, int sig);
 
 /* Mark proc READY and enqueue it (wake). Used when a waited-for child exits. */
 void process_wake(struct process *proc);

@@ -24,6 +24,30 @@
 #define SYS_SPAWN   19
 #define SYS_WAIT    20
 #define SYS_GETPPID 16
+#define SYS_FORK    21
+#define SYS_EXEC    22
+#define SYS_SETPGID 23
+#define SYS_GETPGID 24
+#define SYS_KILL    25
+#define SYS_DUP     26
+#define SYS_DUP2    27
+#define SYS_PIPE    28
+#define SYS_FCNTL   29
+#define SYS_CHDIR   30
+#define SYS_GETCWD  31
+
+#define SIGKILL 9
+#define SIGSEGV 11
+#define SIGTERM 15
+#define SIGCONT 18
+#define SIGSTOP 19
+
+#define F_DUPFD 0
+#define F_GETFD 1
+#define F_SETFD 2
+#define F_GETFL 3
+#define F_SETFL 4
+#define FD_CLOEXEC 1
 
 /* Open flags (must match kernel/include/vfs.h). */
 #define O_RDONLY  0x0000
@@ -67,6 +91,17 @@ long spawn(const char *path);
 /* Wait for child pid to exit. Returns the child's exit status. Blocks the
  * caller (cooperatively) until the child has exited. */
 long wait(long pid);
+long fork(void);
+long exec(const char *path);
+long setpgid(long pid, long pgid);
+long getpgid(long pid);
+long kill(long pid, int sig);
+long dup(int oldfd);
+long dup2(int oldfd, int newfd);
+long pipe(int fds[2]);
+long fcntl(int fd, int cmd, long arg);
+long chdir(const char *path);
+long getcwd(char *buf, size_t size);
 
 char *getenv(const char *name);
 void *memset(void *dst, int c, size_t n);

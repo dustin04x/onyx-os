@@ -20,6 +20,10 @@ void cpu_load_idt(const struct idtr *desc);
 
 void cpu_detect_smep_smap(void);
 void cpu_enable_smep_smap(void);
+void cpu_enable_fpu_sse(void);
+void cpu_fpu_save(void *buf512);
+void cpu_fpu_restore(const void *buf512);
+void cpu_fpu_init_state(void *buf512);
 int cpu_smap_enabled(void);
 void cpu_smap_begin(void);
 void cpu_smap_end(void);

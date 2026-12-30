@@ -157,11 +157,13 @@ void vfs_print_listing(void)
 
 struct ramfs_file {
     char path[VFS_PATH_MAX];
+    char symlink_target[VFS_PATH_MAX];
     uint8_t *data;   /* HHDM pointer to backing page(s), NULL for directories */
     uint64_t size;
     uint64_t cap;    /* allocated capacity in bytes */
     int used;
     int is_dir;      /* 1 for directories, 0 for regular files */
+    int is_symlink;  /* 1 for symlinks */
 };
 
 static struct ramfs_file g_ramfs[RAMFS_MAX_FILES];
@@ -412,4 +414,127 @@ int vfs_stat(const char *path, struct onyx_stat *st)
         }
     }
     return -ENOENT;
+}
+
+int ramfs_symlink(const char *target, const char *linkpath)
+{
+    if (!target || !linkpath || target[0] == '\0')
+        return -EINVAL;
+    char norm[VFS_PATH_MAX];
+    if (normalize_path(linkpath, norm, sizeof(norm)) != 0)
+        return -EINVAL;
+    if (vfs_find(norm) || ramfs_find_node(norm))
+        return -EEXIST;
+    size_t tlen = vfs_strlen(target);
+    if (tlen >= VFS_PATH_MAX)
+        return -ENAMETOOLONG;
+    for (int i = 0; i < RAMFS_MAX_FILES; i++) {
+        if (!g_ramfs[i].used) {
+            memset(&g_ramfs[i], 0, sizeof(g_ramfs[i]));
+            g_ramfs[i].used = 1;
+            g_ramfs[i].is_symlink = 1;
+            memcpy(g_ramfs[i].path, norm, vfs_strlen(norm) + 1);
+            memcpy(g_ramfs[i].symlink_target, target, tlen + 1);
+            return 0;
+        }
+    }
+    return -ENOSPC;
+}
+
+int ramfs_is_dir(const char *path)
+{
+    if (!path)
+        return 0;
+    if (path[0] == '/' && path[1] == '\0')
+        return 1;
+    struct ramfs_file *f = ramfs_find_node(path);
+    return f && f->is_dir;
+}
+
+static int resolve_once(const char *cwd, const char *input,
+                        char *out, size_t cap)
+{
+    if (!input || input[0] == '\0' || cap < 2)
+        return -EINVAL;
+
+    char work[VFS_PATH_MAX];
+    size_t wlen = 0;
+
+    if (input[0] == '/') {
+        work[0] = '/';
+        work[1] = '\0';
+        wlen = 1;
+    } else {
+        const char *base = (cwd && cwd[0] == '/') ? cwd : "/";
+        size_t blen = vfs_strlen(base);
+        if (blen >= sizeof(work))
+            return -ENAMETOOLONG;
+        memcpy(work, base, blen + 1);
+        wlen = blen;
+    }
+
+    const char *p = input;
+    while (*p) {
+        while (*p == '/')
+            p++;
+        if (*p == '\0')
+            break;
+        const char *seg = p;
+        while (*p && *p != '/')
+            p++;
+        size_t seglen = (size_t)(p - seg);
+
+        if (seglen == 1 && seg[0] == '.')
+            continue;
+        if (seglen == 2 && seg[0] == '.' && seg[1] == '.') {
+            if (wlen > 1) {
+                while (wlen > 1 && work[wlen - 1] != '/')
+                    wlen--;
+                if (wlen > 1)
+                    wlen--;
+                work[wlen] = '\0';
+            }
+            continue;
+        }
+        if (wlen > 1) {
+            if (wlen + 1 >= sizeof(work))
+                return -ENAMETOOLONG;
+            work[wlen++] = '/';
+        }
+        if (wlen + seglen >= sizeof(work))
+            return -ENAMETOOLONG;
+        memcpy(work + wlen, seg, seglen);
+        wlen += seglen;
+        work[wlen] = '\0';
+    }
+
+    if (wlen + 1 > cap)
+        return -ENAMETOOLONG;
+    memcpy(out, work, wlen + 1);
+    return 0;
+}
+
+int vfs_resolve_path(const char *cwd, const char *input, char *out, size_t cap)
+{
+    char cur[VFS_PATH_MAX];
+    int rc = resolve_once(cwd, input, cur, sizeof(cur));
+    if (rc != 0)
+        return rc;
+
+    for (int depth = 0; depth < 8; depth++) {
+        struct ramfs_file *f = ramfs_find_node(cur);
+        if (!f || !f->is_symlink)
+            break;
+        char next[VFS_PATH_MAX];
+        rc = resolve_once(cwd, f->symlink_target, next, sizeof(next));
+        if (rc != 0)
+            return rc;
+        memcpy(cur, next, vfs_strlen(next) + 1);
+    }
+
+    size_t len = vfs_strlen(cur);
+    if (len + 1 > cap)
+        return -ENAMETOOLONG;
+    memcpy(out, cur, len + 1);
+    return 0;
 }

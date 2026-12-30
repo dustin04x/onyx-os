@@ -62,6 +62,10 @@ uint64_t paging_kernel_pml4_phys(void);
  * its physical address (a per-process address space). Returns 0 on failure. */
 uint64_t paging_clone_kernel(void);
 
+/* Deep-copy lower-half user pages from src_cr3 into a fresh address space
+ * (for fork). Returns new CR3 physical address or 0 on failure. */
+uint64_t paging_clone_user_space(uint64_t src_cr3);
+
 /* Free a per-process address space created by paging_clone_kernel(): all
  * lower-half user leaf pages, their page-table pages, and the PML4 itself.
  * Higher-half kernel/HHDM entries are shared and are never touched. */
