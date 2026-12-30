@@ -180,7 +180,7 @@ async def test_connect_validates_host_and_port() -> None:
 
 @pytest.mark.asyncio
 async def test_connect_refused_is_wrapped() -> None:
-    probe = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
+    probe = await asyncio.start_server(lambda _r, _w: None, "127.0.0.1", 0)
     port = probe.sockets[0].getsockname()[1]
     probe.close()
     await probe.wait_closed()

@@ -36,11 +36,6 @@ class Symbol:
         """Exclusive end address of the symbol range (``address + size``)."""
         return self.address + self.size
 
-    @property
-    def has_range(self) -> bool:
-        """True when this symbol has a positive size and can define a range."""
-        return self.size > 0
-
     def contains(self, address: int) -> bool:
         """Return True if ``address`` is in ``[address, address + size)``.
 

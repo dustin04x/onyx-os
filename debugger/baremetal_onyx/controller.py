@@ -145,14 +145,11 @@ class Controller:
         # (the parent of the directory holding the kernel ELF). Absolute DWARF
         # paths resolve against this root via SourceLoader.
         self._source_loader: SourceLoader | None = None
-        self._source_loader_error: str | None = None
         try:
             source_root = Path(self._kernel_path).resolve().parent.parent
             self._source_loader = SourceLoader(source_root)
-        except (OSError, ValueError) as exc:
-            self._source_loader_error = (
-                f"cannot create source loader for {self._kernel_path}: {exc}"
-            )
+        except (OSError, ValueError):
+            self._source_loader = None
 
     # ------------------------------------------------------------------
     # Protocol surface
@@ -749,18 +746,19 @@ class Controller:
         if symbols is not None:
             memory_view = await _build_memory_view(target, symbols, rsp, self._memory_request)
 
-        watchpoint_rows: tuple[WatchpointRow, ...] = ()
+        watchpoint_row_list: list[WatchpointRow] = []
         for watchpoint in getattr(target, "watchpoints", ()):
             try:
-                watchpoint_rows += (
+                watchpoint_row_list.append(
                     WatchpointRow(
                         address=int(watchpoint.address),
                         kind=str(watchpoint.kind),
                         length=int(watchpoint.length),
-                    ),
+                    )
                 )
             except (AttributeError, TypeError, ValueError):
                 continue
+        watchpoint_rows = tuple(watchpoint_row_list)
 
         variable_rows: tuple[VariableRow, ...] = ()
         variables_error: str | None = None

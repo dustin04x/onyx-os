@@ -93,15 +93,6 @@ class ExprOp:
 
 
 @dataclass(frozen=True)
-class LocationRange:
-    """Absolute PC range where a location expression is active."""
-
-    begin: int
-    end: int
-    ops: tuple[ExprOp, ...]
-
-
-@dataclass(frozen=True)
 class VariableLocation:
     """A location expression, optionally restricted to PC ranges."""
 

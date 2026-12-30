@@ -197,5 +197,5 @@ class QemuHarness:
     def __enter__(self) -> QemuInstance:
         return self.start()
 
-    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+    def __exit__(self, _exc_type: object, _exc: object, _tb: object) -> None:
         self.stop()

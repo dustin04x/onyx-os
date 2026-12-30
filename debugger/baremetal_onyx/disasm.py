@@ -123,20 +123,12 @@ class Instruction:
         return self.kind is BranchKind.JMP
 
     @property
-    def is_unconditional_jump(self) -> bool:
-        return self.kind is BranchKind.JMP
-
-    @property
     def is_call(self) -> bool:
         return self.kind is BranchKind.CALL
 
     @property
     def is_return(self) -> bool:
         return self.kind is BranchKind.RET
-
-    @property
-    def is_trap(self) -> bool:
-        return self.kind is BranchKind.TRAP
 
     @property
     def is_direct(self) -> bool:
