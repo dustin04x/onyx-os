@@ -80,7 +80,7 @@ async def test_live_backtrace_has_current_frame_at_test_function_stop(
         assert len(attached.backtrace) >= 1
         assert attached.backtrace[0].index == 0
         assert attached.backtrace[0].is_current
-        assert attached.backtrace[0].unwind_method == "fp"
+        assert attached.backtrace[0].unwind_method in {"fp", "cfi"}
         assert attached.backtrace[0].address == _register_value(
             attached, "RIP"
         )
@@ -101,10 +101,10 @@ async def test_live_backtrace_has_current_frame_at_test_function_stop(
         assert current.address == test_function.address
         assert current.function_name == "test_function"
         assert current.function_address == test_function.address
-        assert current.unwind_method == "fp"
+        assert current.unwind_method in {"fp", "cfi"}
         assert current.source is None
         assert all(
-            frame.unwind_method == "fp" for frame in stopped.backtrace
+            frame.unwind_method in {"fp", "cfi"} for frame in stopped.backtrace
         )
     finally:
         await controller.shutdown()

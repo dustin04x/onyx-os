@@ -126,9 +126,7 @@ class CfgPanel(Static):
             blocks.extend(Text(sanitize_text(line)) for line in block.lines)
             for edge in block.edges:
                 blocks.append(
-                    Text(
-                        f"  {sanitize_text(edge.label)}: {sanitize_text(edge.target_text)}"
-                    )
+                    Text(f"  {sanitize_text(edge.label)}: {sanitize_text(edge.target_text)}")
                 )
         self.update(_finish_panel(blocks, snapshot))
 
@@ -331,9 +329,31 @@ class SourcePanel(Static):
             location += f":{source.line}"
             if source.column is not None and source.column > 0:
                 location += f":{source.column}"
+        lines: list[Text] = [Text(sanitize_text(location), style=rich_style("symbol"))]
+        content = source.lines
+        if content is not None and len(content) > 0:
+            # Render a bounded window of source lines centered on the current line.
+            total = len(content)
+            current = max(1, min(source.line, total))
+            half = 12
+            start = max(1, current - half)
+            end = min(total, current + half)
+            if start > 1:
+                lines.append(Text(f"  ... ({start - 1} lines above) ..."))
+            for i in range(start, end + 1):
+                marker = ">" if i == current else " "
+                style = rich_style("current-rip") if i == current else "dim"
+                lines.append(
+                    Text(
+                        f"{marker}{i:4d}  {sanitize_text(content[i - 1])}",
+                        style=style,
+                    )
+                )
+            if end < total:
+                lines.append(Text(f"  ... ({total - end} lines below) ..."))
         self.update(
             _finish_panel(
-                [Text(sanitize_text(location), style=rich_style("symbol"))],
+                lines,
                 snapshot,
             )
         )

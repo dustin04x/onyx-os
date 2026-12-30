@@ -12,6 +12,7 @@ import asyncio
 import re
 from collections.abc import Iterable
 from dataclasses import replace
+from pathlib import Path
 
 from .cfg import CFG, Edge, build_cfg_from_bytes
 from .disasm import DisasmView as RawDisasmView
@@ -21,7 +22,7 @@ from .errors import SourceError
 from .registers import RegisterError, RegisterSet
 from .remote import RemoteError
 from .rsp import RSPError, StopReply
-from .source import LineTable
+from .source import LineTable, SourceLoader
 from .symbols import SymbolTable, SymbolTableError
 from .target import (
     Target,
@@ -29,7 +30,7 @@ from .target import (
     TargetState,
     normalize_watchpoint_kind,
 )
-from .unwind import FramePointerUnwinder
+from .unwind import CfiUnwinder, FramePointerUnwinder
 from .view import (
     CfgBlockView,
     CfgEdgeView,
@@ -143,6 +144,19 @@ class Controller:
             self._line_table = LineTable.from_elf(self._kernel_path)
         except (OSError, SourceError) as exc:
             self._line_table_error = f"cannot load DWARF line table from {self._kernel_path}: {exc}"
+
+        # Source files live alongside the kernel sources under the repo root
+        # (the parent of the directory holding the kernel ELF). Absolute DWARF
+        # paths resolve against this root via SourceLoader.
+        self._source_loader: SourceLoader | None = None
+        self._source_loader_error: str | None = None
+        try:
+            source_root = Path(self._kernel_path).resolve().parent.parent
+            self._source_loader = SourceLoader(source_root)
+        except (OSError, ValueError) as exc:
+            self._source_loader_error = (
+                f"cannot create source loader for {self._kernel_path}: {exc}"
+            )
 
     # ------------------------------------------------------------------
     # Protocol surface
@@ -790,7 +804,15 @@ class Controller:
             backtrace_error = f"cannot unwind stack: {detail}"
         else:
             try:
-                unwind = await FramePointerUnwinder(symbols).unwind(regs, target.read_memory)
+                cfi_unwinder = CfiUnwinder(self._dwarf, symbols)
+                if cfi_unwinder.capability_probe():
+                    unwind = await cfi_unwinder.unwind(regs, target.read_memory)
+                    backtrace = unwind.frames
+                    backtrace_error = unwind.error
+                else:
+                    unwind = await FramePointerUnwinder(symbols).unwind(regs, target.read_memory)
+                    backtrace = unwind.frames
+                    backtrace_error = unwind.error
             except (
                 TargetError,
                 RegisterError,
@@ -800,9 +822,6 @@ class Controller:
                 OSError,
             ) as exc:
                 backtrace_error = f"cannot unwind stack: {exc}"
-            else:
-                backtrace = unwind.frames
-                backtrace_error = unwind.error
 
         source: SourceLocation | None = None
         source_error: str | None = None
@@ -812,6 +831,13 @@ class Controller:
                     source = self._line_table.lookup(rip)
                 except SourceError as exc:
                     source_error = f"cannot resolve source location: {exc}"
+                if source is not None and source.is_available and self._source_loader is not None:
+                    try:
+                        lines = self._source_loader.load(source.path)
+                        source = replace(source, lines=lines)
+                    except SourceError as exc:
+                        # Contents unavailable is not fatal; keep path:line.
+                        source_error = f"cannot read source {source.path}: {exc}"
         elif self._line_table_error is not None:
             source_error = self._line_table_error
 

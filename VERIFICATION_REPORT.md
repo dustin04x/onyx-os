@@ -121,12 +121,27 @@ limit reached — so those areas were re-verified locally instead). No `build/`,
 
 ## Known issues not fixed (lower priority, pre-existing / tracked)
 
-- `user_layout_args` stack-bounds guard missing; `sys_getdents` stack `kbuf[256]`;
-  `sys_write` only fds 1/2 (kernel).
-- `CfiUnwinder` now unit-tested (coverage ~90%); remaining reviewer findings: CFI
-  unwinder still unwired in controller (FP-only), `SourceLoader` unwired; CFG options
-  are dead public API; CI does not run `test-e2e`/lint/typecheck and `verify.sh`
-  omits several checks (reviewer findings #3, #6, #7, #11).
+- `ruff format --check` drift on ~36 files (pre-existing; CI gates `ruff check`,
+  not `ruff format`).
+- CFG options are dead public API (reviewer finding #6): FIXED — removed
+  `jump_tables`/`call_edges`/`indirect_markers` params and `_normalize_options`,
+  `EDGE_CALL`/`EDGE_INDIRECT`/`EDGE_JUMP_TABLE` constants, and moved docstrings
+  to the first statement.
+- CI does not run `test-e2e`/lint/typecheck (reviewer finding #11): FIXED — added
+  `make static` and `make test-e2e` steps to `.github/workflows/ci.yml`; `lint`
+  target no longer suppresses stderr; `verify.sh` now runs E2E + static checks.
+- `CfiUnwinder` wired into controller backtrace unwinding (reviewer finding #3):
+  FIXED — uses CFI when `capability_probe()` is True, falls back to frame-pointer
+  unwinder otherwise.
+- `SourceLoader` wired into controller so `SourcePanel` now displays file contents
+  (reviewer finding #7): FIXED — SourceLocation carries `lines` loaded via
+  SourceLoader; SourcePanel renders a bounded window with line numbers and current
+  line marker. SourceLoader also fixed for root="/" containment and cache
+  invalidation by mtime/size.
+- Kernel: `user_layout_args` stack-bounds guard — FIXED (USER_STACK_BASE define +
+  bounds checks after every decrement).
+- Kernel: `sys_getdents` stack `kbuf[256]` — FIXED (now PAGE_SIZE_4K).
+- Kernel: `sys_write` only fds 1/2 — FIXED (fd-table support for fds >= 3).
 - `ruff format --check` drift on ~36 files (pre-existing).
 
 These are documented in the review findings and are not blockers for this verification.

@@ -65,18 +65,53 @@ static void reset_fds(void)
 
 static int64_t sys_write(uint64_t fd, uint64_t buf, uint64_t len)
 {
-    if (fd != 1 && fd != 2)
+    if (fd == 1 || fd == 2) {
+        /* stdout/stderr: write to the serial console. */
+        if (len == 0)
+            return 0;
+        if (user_validate(buf, (size_t)len, 0) != 0)
+            return -EFAULT;
+        for (uint64_t i = 0; i < len; i++) {
+            char c;
+            if (user_copy_from_user(&c, buf + i, 1) != 0)
+                return -EFAULT;
+            serial_putc(c);
+        }
+        return (int64_t)len;
+    }
+
+    /* File-descriptor-backed write: look up the fd and write to the file. */
+    struct fd_table *t = current_fd_table();
+    if (fd >= PROC_FD_MAX || !t->entries[fd].used)
+        return -EBADF;
+    if ((t->entries[fd].oflags & O_ACCMODE) == O_RDONLY)
         return -EBADF;
     if (len == 0)
         return 0;
     if (user_validate(buf, (size_t)len, 0) != 0)
         return -EFAULT;
-    for (uint64_t i = 0; i < len; i++) {
-        char c;
-        if (user_copy_from_user(&c, buf + i, 1) != 0)
+
+    const struct vfs_file *file = t->entries[fd].file;
+    if (!file)
+        return -EBADF;
+
+    /* Copy from user space in page-sized chunks and write at the fd offset. */
+    char kbuf[PAGE_SIZE_4K];
+    uint64_t offset = t->entries[fd].offset;
+    uint64_t remaining = len;
+    uint64_t src = buf;
+    while (remaining > 0) {
+        uint64_t chunk = remaining < PAGE_SIZE_4K ? remaining : PAGE_SIZE_4K;
+        if (user_copy_from_user(kbuf, src, chunk) != 0)
             return -EFAULT;
-        serial_putc(c);
+        int rc = ramfs_write(file->path, kbuf, chunk, offset);
+        if (rc != 0)
+            return (int64_t)rc;
+        offset += chunk;
+        src += chunk;
+        remaining -= chunk;
     }
+    t->entries[fd].offset = offset;
     return (int64_t)len;
 }
 
@@ -193,8 +228,14 @@ static int64_t sys_getdents(uint64_t fd, uint64_t buf, uint64_t len)
         return -EBADF;
     if (user_validate(buf, (size_t)len, 1) != 0)
         return -EFAULT;
-    char kbuf[256];
-    int n = ramfs_getdents(kbuf, sizeof(kbuf));
+    if (len == 0)
+        return 0;
+    /* Read directory entries into a bounded internal buffer, capped at one
+     * page. ramfs_getdents() itself never writes more than the size it is
+     * given, so this cannot overflow. */
+    char kbuf[PAGE_SIZE_4K];
+    uint64_t read_len = len < PAGE_SIZE_4K ? len : PAGE_SIZE_4K;
+    int n = ramfs_getdents(kbuf, read_len);
     if (n < 0)
         return (int64_t)n;
     if ((uint64_t)n > len)

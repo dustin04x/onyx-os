@@ -189,8 +189,14 @@ class SourceLoader:
 
     def __init__(self, root: str | Path, *, max_bytes: int = MAX_SOURCE_BYTES) -> None:
         self._root = os.path.realpath(os.fspath(root))
+        # ``os.path.join("/", "x")`` yields "/x" but "/"+os.sep is "//", which no
+        # real path starts with; special-case the filesystem root so absolute
+        # source paths under "/" are still confined correctly.
+        self._root_with_sep = self._root if self._root == os.sep else self._root + os.sep
         self._max_bytes = max_bytes
-        self._cache: OrderedDict[str, tuple[str, ...]] = OrderedDict()
+        # Cache entries: resolved path -> (mtime_ns, size, lines). Invalidated
+        # when the file's mtime or size changes so edits are reflected.
+        self._cache: OrderedDict[str, tuple[int, int, tuple[str, ...]]] = OrderedDict()
 
     @property
     def root(self) -> str:
@@ -201,22 +207,25 @@ class SourceLoader:
             raise SourceError("invalid source path")
         candidate = path if os.path.isabs(path) else os.path.join(self._root, path)
         resolved = os.path.realpath(candidate)
-        if resolved != self._root and not resolved.startswith(self._root + os.sep):
+        if resolved != self._root and not resolved.startswith(self._root_with_sep):
             raise SourceError(f"source path escapes source root: {path}")
         return resolved
 
     def load(self, path: str) -> tuple[str, ...]:
         resolved = self.resolve(path)
-        cached = self._cache.get(resolved)
-        if cached is not None:
-            self._cache.move_to_end(resolved)
-            return cached
         try:
-            size = os.path.getsize(resolved)
+            stat = os.stat(resolved)
         except OSError as exc:
             raise SourceError(f"cannot read source file {path}: {exc}", cause=exc) from exc
-        if size > self._max_bytes:
-            raise SourceError(f"source file too large ({size} bytes > {self._max_bytes}): {path}")
+        cache_key = (stat.st_mtime_ns, stat.st_size)
+        cached = self._cache.get(resolved)
+        if cached is not None and cached[:2] == cache_key:
+            self._cache.move_to_end(resolved)
+            return cached[2]
+        if stat.st_size > self._max_bytes:
+            raise SourceError(
+                f"source file too large ({stat.st_size} bytes > {self._max_bytes}): {path}"
+            )
         try:
             with open(resolved, "rb") as stream:
                 data = stream.read(self._max_bytes + 1)
@@ -225,7 +234,7 @@ class SourceLoader:
         if len(data) > self._max_bytes:
             raise SourceError(f"source file too large: {path}")
         lines = tuple(data.decode("utf-8", errors="replace").splitlines())
-        self._cache[resolved] = lines
+        self._cache[resolved] = (cache_key[0], cache_key[1], lines)
         if len(self._cache) > _SOURCE_CACHE_SIZE:
             self._cache.popitem(last=False)
         return lines

@@ -194,6 +194,12 @@ make "$SELFTEST_TARGET"
 step "unit tests (make test)"
 make test
 
+step "E2E tests (make test-e2e)"
+make test-e2e
+
+step "static checks (make static)"
+make static
+
 step "real-QEMU integration tests (make test-integration)"
 make test-integration
 

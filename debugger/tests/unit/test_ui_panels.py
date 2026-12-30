@@ -309,9 +309,7 @@ async def test_callstack_panel_shows_error() -> None:
 @pytest.mark.asyncio
 async def test_callstack_panel_empty_state() -> None:
     controller = FakeController()
-    controller.publish(
-        UiSnapshot(state=DebuggerState.STOPPED, status="stopped", backtrace=())
-    )
+    controller.publish(UiSnapshot(state=DebuggerState.STOPPED, status="stopped", backtrace=()))
     app = OnyxApp(controller)
     async with app.run_test(size=(140, 45)) as pilot:
         await pilot.pause()
@@ -343,3 +341,101 @@ async def test_callstack_panel_disconnected() -> None:
     async with app.run_test(size=(140, 45)) as pilot:
         await pilot.pause()
         assert "No target data" in app.query_one("#callstack").render().plain
+
+
+@pytest.mark.asyncio
+async def test_source_panel_renders_file_contents() -> None:
+    controller = FakeController()
+    controller.publish(
+        UiSnapshot(
+            state=DebuggerState.STOPPED,
+            status="stopped",
+            source=SourceLocation(
+                path="kernel/src/kmain.c",
+                line=42,
+                column=3,
+                lines=(
+                    "int kmain(void) {",
+                    "    setup_paging();",
+                    "    init_processes();",
+                    "    return 0;",
+                    "}",
+                ),
+            ),
+        )
+    )
+    app = OnyxApp(controller)
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()
+        text = app.query_one("#source").render().plain
+        assert "kernel/src/kmain.c:42:3" in text
+        assert "int kmain(void) {" in text
+        assert "    init_processes();" in text
+        assert ">   5  }" in text  # current line (clamped to total=5)
+
+
+@pytest.mark.asyncio
+async def test_source_panel_marks_current_line() -> None:
+    controller = FakeController()
+    controller.publish(
+        UiSnapshot(
+            state=DebuggerState.STOPPED,
+            status="stopped",
+            source=SourceLocation(
+                path="a.c",
+                line=2,
+                lines=("line 1\n", "line 2\n", "line 3\n"),
+            ),
+        )
+    )
+    app = OnyxApp(controller)
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()
+        text = app.query_one("#source").render().plain
+        assert ">   2  line 2" in text
+        assert "   1  line 1" in text
+        assert "   3  line 3" in text
+
+
+@pytest.mark.asyncio
+async def test_source_panel_no_content_falls_back_to_path() -> None:
+    controller = FakeController()
+    controller.publish(
+        UiSnapshot(
+            state=DebuggerState.STOPPED,
+            status="stopped",
+            source=SourceLocation(path="kernel/src/kmain.c", line=7),
+        )
+    )
+    app = OnyxApp(controller)
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()
+        text = app.query_one("#source").render().plain
+        assert "kernel/src/kmain.c:7" in text
+        assert "line" not in text.split("kernel/src/kmain.c:7", 1)[-1][:40]
+
+
+@pytest.mark.asyncio
+async def test_source_panel_disconnected() -> None:
+    controller = FakeController()
+    controller.publish(UiSnapshot(state=DebuggerState.DISCONNECTED, status="not connected"))
+    app = OnyxApp(controller)
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()
+        assert "No target data" in app.query_one("#source").render().plain
+
+
+@pytest.mark.asyncio
+async def test_source_panel_source_error() -> None:
+    controller = FakeController()
+    controller.publish(
+        UiSnapshot(
+            state=DebuggerState.STOPPED,
+            status="stopped",
+            source_error="cannot read source kernel/src/kmain.c: file too large",
+        )
+    )
+    app = OnyxApp(controller)
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()
+        assert "file too large" in app.query_one("#source").render().plain

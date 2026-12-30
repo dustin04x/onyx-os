@@ -12,6 +12,7 @@
 #define USER_ADDR_LIMIT   0x00000000007fc000ULL /* below user stack region */
 #define USER_STACK_TOP    0x0000000000800000ULL
 #define USER_STACK_PAGES  4
+#define USER_STACK_BASE   (USER_STACK_TOP - USER_STACK_PAGES * PAGE_SIZE_4K)
 #define USER_MAX_MAPPINGS 128
 
 struct elf64_ehdr {
@@ -332,7 +333,11 @@ static int user_layout_args(struct user_program *prog,
             len++;
         len += 1;
         sp -= len;
+        if (sp < USER_STACK_BASE)
+            return -1;
         sp &= ~7ULL;
+        if (sp < USER_STACK_BASE)
+            return -1;
         argv_addrs[i] = sp;
         for (size_t j = 0; j < len; j++) {
             uint64_t pa = 0;
@@ -354,7 +359,11 @@ static int user_layout_args(struct user_program *prog,
             len++;
         len += 1;
         sp -= len;
+        if (sp < USER_STACK_BASE)
+            return -1;
         sp &= ~7ULL;
+        if (sp < USER_STACK_BASE)
+            return -1;
         envp_addrs[i] = sp;
         for (size_t j = 0; j < len; j++) {
             uint64_t pa = 0;
@@ -373,9 +382,13 @@ static int user_layout_args(struct user_program *prog,
 
     /* Align for arrays. */
     sp &= ~15ULL;
+    if (sp < USER_STACK_BASE)
+        return -1;
 
     /* envp array (envc + 1, NULL terminated) */
     uint64_t envp_base = sp - (envc + 1) * 8;
+    if (envp_base < USER_STACK_BASE)
+        return -1;
     for (uint32_t i = 0; i < envc; i++) {
         uint64_t pa = 0;
         uint64_t va = envp_base + i * 8;
@@ -404,6 +417,8 @@ static int user_layout_args(struct user_program *prog,
 
     /* argv array */
     uint64_t argv_base = envp_base - (argc + 1) * 8;
+    if (argv_base < USER_STACK_BASE)
+        return -1;
     for (uint32_t i = 0; i < argc; i++) {
         uint64_t va = argv_base + i * 8;
         uint64_t pa = 0;
@@ -431,6 +446,8 @@ static int user_layout_args(struct user_program *prog,
 
     /* argc must sit at a 16-byte aligned address; argv/envp follow. */
     uint64_t argc_va = (argv_base - 8) & ~15ULL;
+    if (argc_va < USER_STACK_BASE)
+        return -1;
     /* If alignment moved argc, shift argv/envp arrays accordingly. */
     uint64_t argv_base2 = argc_va + 8;
     uint64_t envp_base2 = argv_base2 + (argc + 1) * 8;

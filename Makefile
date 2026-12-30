@@ -307,7 +307,7 @@ verify:
 	sh scripts/verify.sh
 
 lint:
-	$(PYTHON) -m ruff check debugger scripts 2>/dev/null || $(PYTHON) -m ruff check debugger
+	$(PYTHON) -m ruff check debugger scripts
 
 typecheck:
 	$(PYTHON) -m mypy --explicit-package-bases debugger

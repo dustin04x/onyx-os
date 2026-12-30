@@ -63,6 +63,12 @@ jobs:
       - name: Enforce debugger line+branch coverage gate
         run: make test-cov
 
+      - name: Run lint and typecheck (static)
+        run: make static
+
+      - name: Run E2E tests (Textual Pilot)
+        run: make test-e2e
+
       - name: Upload coverage report
         if: always()
         uses: actions/upload-artifact@v4

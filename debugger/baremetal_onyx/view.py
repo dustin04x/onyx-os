@@ -115,11 +115,14 @@ class SourceLocation:
 
     ``line`` is 1-based; ``line == 0`` means the location is unknown.
     ``column`` is optional (1-based when present).
+    ``lines`` holds the file contents (bounded) when the controller has loaded
+    them through :class:`~baremetal_onyx.source.SourceLoader`; otherwise None.
     """
 
     path: str = ""
     line: int = 0
     column: int | None = None
+    lines: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         if self.line < 0:
@@ -130,6 +133,10 @@ class SourceLocation:
     @property
     def is_available(self) -> bool:
         return bool(self.path) and self.line > 0
+
+    @property
+    def has_content(self) -> bool:
+        return self.lines is not None and len(self.lines) > 0
 
 
 @dataclass(frozen=True)
@@ -259,9 +266,7 @@ class ControllerProtocol(Protocol):
 
     async def set_memory_address(self, text: str) -> None: ...
 
-    async def write_memory(
-        self, address: int | str, data: bytes | str
-    ) -> None: ...
+    async def write_memory(self, address: int | str, data: bytes | str) -> None: ...
 
     async def write_memory_text(self, text: str) -> None: ...
 
@@ -269,13 +274,9 @@ class ControllerProtocol(Protocol):
 
     async def write_register_text(self, text: str) -> None: ...
 
-    async def add_watchpoint(
-        self, address: int, kind: str = "write", length: int = 8
-    ) -> None: ...
+    async def add_watchpoint(self, address: int, kind: str = "write", length: int = 8) -> None: ...
 
-    async def remove_watchpoint(
-        self, address: int, kind: str = "write"
-    ) -> None: ...
+    async def remove_watchpoint(self, address: int, kind: str = "write") -> None: ...
 
     async def toggle_watchpoint(
         self, address: int, kind: str = "write", length: int = 8

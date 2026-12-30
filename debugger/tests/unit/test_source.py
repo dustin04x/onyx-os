@@ -145,3 +145,43 @@ def test_source_loader_rejects_oversized_and_replaces_bad_utf8(tmp_path: Path) -
     assert small.load("bin.c") == ("a\ufffdb", "c")
     with pytest.raises(SourceError):
         small.load("")
+
+
+def test_source_loader_allows_absolute_paths_under_root_slash(tmp_path: Path) -> None:
+    # root == "/" previously rejected every absolute path because "/"+os.sep is
+    # "//", which no real path starts with. Absolute paths under "/" must be
+    # confined correctly now.
+    target = tmp_path / "src" / "a.c"
+    target.parent.mkdir(parents=True)
+    target.write_text("line one\nline two\n", encoding="utf-8")
+    loader = SourceLoader(os.sep)
+    assert loader.load(str(target)) == ("line one", "line two")
+
+
+def test_source_loader_rejects_absolute_paths_outside_root(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "secret.c"
+    outside.write_text("secret\n", encoding="utf-8")
+    loader = SourceLoader(root)
+    with pytest.raises(SourceError):
+        loader.load(str(outside))
+
+
+def test_source_loader_cache_invalidated_on_content_change(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    target = root / "a.c"
+    target.write_text("v1\n", encoding="utf-8")
+    loader = SourceLoader(root)
+    first = loader.load("a.c")
+    assert first == ("v1",)
+
+    # Same mtime/size -> cache hit.
+    again = loader.load("a.c")
+    assert again == ("v1",)
+
+    # Content changes (size changes) -> cache invalidated.
+    target.write_text("v2 line one\nv2 line two\n", encoding="utf-8")
+    second = loader.load("a.c")
+    assert second == ("v2 line one", "v2 line two")
