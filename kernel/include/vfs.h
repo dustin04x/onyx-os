@@ -6,8 +6,56 @@
 #include <stddef.h>
 
 struct bootinfo;
+struct blk_dev;
+struct onyx_stat;
+struct vfs_inode;
+struct vfs_superblock;
 
 #define VFS_PATH_MAX 256
+#define VFS_MAX_MOUNTS 4
+
+struct vfs_file_ops {
+    int (*read)(struct vfs_superblock *sb, const char *relpath, void *buf,
+                uint64_t len, uint64_t offset, uint64_t *out_n);
+    int (*write)(struct vfs_superblock *sb, const char *relpath, const void *buf,
+                 uint64_t len, uint64_t offset);
+    int (*readdir)(struct vfs_superblock *sb, const char *relpath, char *buf,
+                   uint64_t len);
+};
+
+struct vfs_inode_ops {
+    int (*stat)(struct vfs_superblock *sb, const char *relpath, struct onyx_stat *st);
+    int (*create)(struct vfs_superblock *sb, const char *relpath);
+    int (*mkdir)(struct vfs_superblock *sb, const char *relpath);
+    int (*unlink)(struct vfs_superblock *sb, const char *relpath);
+    int (*rmdir)(struct vfs_superblock *sb, const char *relpath);
+    int (*truncate)(struct vfs_superblock *sb, const char *relpath);
+};
+
+struct vfs_inode {
+    uint64_t ino;
+    uint32_t mode;
+    uint64_t size;
+    uint64_t mtime;
+    struct vfs_superblock *sb;
+    const struct vfs_inode_ops *i_ops;
+    const struct vfs_file_ops *f_ops;
+};
+
+struct vfs_dentry {
+    char name[64];
+    struct vfs_inode *inode;
+    struct vfs_dentry *parent;
+    struct vfs_superblock *mounted_sb;
+};
+
+struct vfs_superblock {
+    const char *fs_type;
+    struct blk_dev *blk;
+    const struct vfs_inode_ops *i_ops;
+    const struct vfs_file_ops *f_ops;
+    void *fs_priv;
+};
 
 struct vfs_file {
     char path[VFS_PATH_MAX];
@@ -36,11 +84,23 @@ struct onyx_stat {
 
 /* Populate the VFS from the Limine module response in bootinfo. */
 void vfs_init(const struct bootinfo *info);
+int vfs_mount(const char *mountpoint, struct vfs_superblock *sb);
 
 uint64_t vfs_count(void);
 const struct vfs_file *vfs_get(uint64_t index);
 const struct vfs_file *vfs_find(const char *path);
 void vfs_print_listing(void);
+
+/* Unified VFS operations (route across mounted filesystems). */
+int vfs_create_file(const char *path);
+int vfs_write_file(const char *path, const void *data, uint64_t len, uint64_t offset);
+int vfs_read_file(const char *path, void *buf, uint64_t len, uint64_t offset, uint64_t *out_n);
+int vfs_mkdir_path(const char *path);
+int vfs_unlink_path(const char *path);
+int vfs_rmdir_path(const char *path);
+int vfs_truncate_path(const char *path);
+int vfs_getdents_path(const char *path, char *buf, uint64_t len);
+int vfs_is_dir(const char *path);
 
 /* Stat a path in the module-backed or ramfs namespace. Returns 0, -ENOENT,
  * or -ENAMETOOLONG. Caller must have copied the path from userspace. */

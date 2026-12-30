@@ -1,6 +1,8 @@
 /* Read-only VFS over Limine modules: each module becomes a file path. */
 #include "vfs.h"
+#include "blk.h"
 #include "bootinfo.h"
+#include "fat16.h"
 #include "limine.h"
 #include "mem.h"
 #include "paging.h"
@@ -17,6 +19,83 @@
 
 static struct vfs_file g_files[VFS_MAX_FILES];
 static uint64_t g_file_count;
+
+struct vfs_mount_entry {
+    int used;
+    char prefix[VFS_PATH_MAX];
+    size_t prefix_len;
+    struct vfs_superblock *sb;
+};
+
+static struct vfs_mount_entry g_mounts[VFS_MAX_MOUNTS];
+static struct fat16_fs g_disk_fat16;
+static struct vfs_superblock g_disk_sb;
+static struct vfs_file g_disk_file_cache[16];
+static uint32_t g_disk_file_next;
+
+static int fat16_sb_read(struct vfs_superblock *sb, const char *rel, void *buf,
+                         uint64_t len, uint64_t off, uint64_t *out_n)
+{
+    return fat16_read((struct fat16_fs *)sb->fs_priv, rel, buf, len, off, out_n);
+}
+
+static int fat16_sb_write(struct vfs_superblock *sb, const char *rel,
+                          const void *buf, uint64_t len, uint64_t off)
+{
+    return fat16_write((struct fat16_fs *)sb->fs_priv, rel, buf, len, off);
+}
+
+static int fat16_sb_readdir(struct vfs_superblock *sb, const char *rel,
+                            char *buf, uint64_t len)
+{
+    return fat16_readdir((struct fat16_fs *)sb->fs_priv, rel, buf, len);
+}
+
+static int fat16_sb_stat(struct vfs_superblock *sb, const char *rel,
+                         struct onyx_stat *st)
+{
+    return fat16_stat((struct fat16_fs *)sb->fs_priv, rel, st);
+}
+
+static int fat16_sb_create(struct vfs_superblock *sb, const char *rel)
+{
+    return fat16_create((struct fat16_fs *)sb->fs_priv, rel);
+}
+
+static int fat16_sb_mkdir(struct vfs_superblock *sb, const char *rel)
+{
+    return fat16_mkdir((struct fat16_fs *)sb->fs_priv, rel);
+}
+
+static int fat16_sb_unlink(struct vfs_superblock *sb, const char *rel)
+{
+    return fat16_unlink((struct fat16_fs *)sb->fs_priv, rel);
+}
+
+static int fat16_sb_rmdir(struct vfs_superblock *sb, const char *rel)
+{
+    return fat16_rmdir((struct fat16_fs *)sb->fs_priv, rel);
+}
+
+static int fat16_sb_truncate(struct vfs_superblock *sb, const char *rel)
+{
+    return fat16_truncate((struct fat16_fs *)sb->fs_priv, rel);
+}
+
+static const struct vfs_file_ops g_fat16_fops = {
+    .read = fat16_sb_read,
+    .write = fat16_sb_write,
+    .readdir = fat16_sb_readdir,
+};
+
+static const struct vfs_inode_ops g_fat16_iops = {
+    .stat = fat16_sb_stat,
+    .create = fat16_sb_create,
+    .mkdir = fat16_sb_mkdir,
+    .unlink = fat16_sb_unlink,
+    .rmdir = fat16_sb_rmdir,
+    .truncate = fat16_sb_truncate,
+};
 
 /* Copy a NUL-terminated string, returning the number of bytes copied
  * (not including the NUL). */
@@ -83,23 +162,85 @@ static int normalize_path(const char *src, char *dst, size_t cap)
 void vfs_init(const struct bootinfo *info)
 {
     g_file_count = 0;
-    if (!info || !info->modules_available)
-        return;
-
-    for (uint64_t i = 0; i < info->module_count && i < VFS_MAX_FILES; i++) {
-        struct limine_file *mod = info->modules[i];
-        if (!mod || !mod->address)
-            continue;
-        struct vfs_file *f = &g_files[g_file_count];
-        memset(f, 0, sizeof(*f));
-        if (normalize_path(mod->path, f->path, sizeof(f->path)) != 0) {
-            f->path[0] = '\0';
-            continue;
+    memset(g_mounts, 0, sizeof(g_mounts));
+    if (info && info->modules_available) {
+        for (uint64_t i = 0; i < info->module_count && i < VFS_MAX_FILES; i++) {
+            struct limine_file *mod = info->modules[i];
+            if (!mod || !mod->address)
+                continue;
+            struct vfs_file *f = &g_files[g_file_count];
+            memset(f, 0, sizeof(*f));
+            if (normalize_path(mod->path, f->path, sizeof(f->path)) != 0) {
+                f->path[0] = '\0';
+                continue;
+            }
+            f->data = mod->address;
+            f->size = mod->size;
+            g_file_count++;
         }
-        f->data = mod->address;
-        f->size = mod->size;
-        g_file_count++;
     }
+
+    blk_init();
+    struct blk_dev *disk = blk_find("hda1");
+    if (!disk)
+        disk = blk_find("hda");
+    if (disk) {
+        if (fat16_mount(disk, &g_disk_fat16) != 0) {
+            if (fat16_format(disk) == 0 && fat16_mount(disk, &g_disk_fat16) == 0)
+                serial_write("vfs: formatted FAT16 on ");
+            else
+                serial_write("vfs: FAT16 format/mount failed on ");
+        } else {
+            serial_write("vfs: mounted FAT16 on ");
+        }
+        serial_write(disk->name);
+        serial_write(" at /disk\n");
+        if (g_disk_fat16.mounted) {
+            g_disk_sb.fs_type = "fat16";
+            g_disk_sb.blk = disk;
+            g_disk_sb.i_ops = &g_fat16_iops;
+            g_disk_sb.f_ops = &g_fat16_fops;
+            g_disk_sb.fs_priv = &g_disk_fat16;
+            (void)vfs_mount("/disk", &g_disk_sb);
+        }
+    }
+}
+
+int vfs_mount(const char *mountpoint, struct vfs_superblock *sb)
+{
+    if (!mountpoint || !sb)
+        return -EINVAL;
+    char norm[VFS_PATH_MAX];
+    if (normalize_path(mountpoint, norm, sizeof(norm)) != 0)
+        return -EINVAL;
+    size_t len = vfs_strlen(norm);
+    for (int i = 0; i < VFS_MAX_MOUNTS; i++) {
+        if (!g_mounts[i].used) {
+            g_mounts[i].used = 1;
+            memcpy(g_mounts[i].prefix, norm, len + 1);
+            g_mounts[i].prefix_len = len;
+            g_mounts[i].sb = sb;
+            return 0;
+        }
+    }
+    return -ENOSPC;
+}
+
+static struct vfs_superblock *vfs_lookup_mount(const char *norm,
+                                               const char **rel_out)
+{
+    for (int i = 0; i < VFS_MAX_MOUNTS; i++) {
+        if (!g_mounts[i].used)
+            continue;
+        size_t plen = g_mounts[i].prefix_len;
+        if (memcmp(norm, g_mounts[i].prefix, plen) == 0 &&
+            (norm[plen] == '\0' || norm[plen] == '/')) {
+            if (rel_out)
+                *rel_out = (norm[plen] == '/') ? (norm + plen + 1) : "";
+            return g_mounts[i].sb;
+        }
+    }
+    return 0;
 }
 
 uint64_t vfs_count(void)
@@ -130,6 +271,20 @@ const struct vfs_file *vfs_find(const char *path)
     char norm[VFS_PATH_MAX];
     if (normalize_path(path, norm, sizeof(norm)) != 0)
         return 0;
+    const char *rel = 0;
+    struct vfs_superblock *sb = vfs_lookup_mount(norm, &rel);
+    if (sb && sb->i_ops && sb->i_ops->stat) {
+        struct onyx_stat st;
+        if (sb->i_ops->stat(sb, rel, &st) == 0 && st.type == ONYX_STAT_FILE) {
+            struct vfs_file *vf = &g_disk_file_cache[g_disk_file_next % 16];
+            g_disk_file_next++;
+            memcpy(vf->path, norm, vfs_strlen(norm) + 1);
+            vf->data = 0;
+            vf->size = st.size;
+            return vf;
+        }
+        return 0;
+    }
     for (uint64_t i = 0; i < g_file_count; i++) {
         if (path_equal(norm, g_files[i].path))
             return &g_files[i];
@@ -389,12 +544,16 @@ int ramfs_getdents(char *buf, uint64_t len)
     return (int)written;
 }
 
-/* Stat a path in either the module-backed or ramfs namespace. */
+/* Stat a path in either the mounted FS, module-backed, or ramfs namespace. */
 int vfs_stat(const char *path, struct onyx_stat *st)
 {
     char norm[VFS_PATH_MAX];
     if (normalize_path(path, norm, sizeof(norm)) != 0)
         return -ENAMETOOLONG;
+    const char *rel = 0;
+    struct vfs_superblock *sb = vfs_lookup_mount(norm, &rel);
+    if (sb && sb->i_ops && sb->i_ops->stat)
+        return sb->i_ops->stat(sb, rel, st);
     /* The writable ramfs layer overlays the read-only module namespace, so
      * consult it first: directories (and any ramfs shadow) report their
      * real type and size. */
@@ -441,6 +600,104 @@ int ramfs_symlink(const char *target, const char *linkpath)
     return -ENOSPC;
 }
 
+int vfs_create_file(const char *path)
+{
+    char norm[VFS_PATH_MAX];
+    if (normalize_path(path, norm, sizeof(norm)) != 0)
+        return -EINVAL;
+    const char *rel = 0;
+    struct vfs_superblock *sb = vfs_lookup_mount(norm, &rel);
+    if (sb && sb->i_ops && sb->i_ops->create)
+        return sb->i_ops->create(sb, rel);
+    return ramfs_create(norm);
+}
+
+int vfs_write_file(const char *path, const void *data, uint64_t len, uint64_t offset)
+{
+    char norm[VFS_PATH_MAX];
+    if (normalize_path(path, norm, sizeof(norm)) != 0)
+        return -EINVAL;
+    const char *rel = 0;
+    struct vfs_superblock *sb = vfs_lookup_mount(norm, &rel);
+    if (sb && sb->f_ops && sb->f_ops->write)
+        return sb->f_ops->write(sb, rel, data, len, offset);
+    return ramfs_write(norm, data, len, offset);
+}
+
+int vfs_read_file(const char *path, void *buf, uint64_t len, uint64_t offset, uint64_t *out_n)
+{
+    char norm[VFS_PATH_MAX];
+    if (normalize_path(path, norm, sizeof(norm)) != 0)
+        return -EINVAL;
+    const char *rel = 0;
+    struct vfs_superblock *sb = vfs_lookup_mount(norm, &rel);
+    if (sb && sb->f_ops && sb->f_ops->read)
+        return sb->f_ops->read(sb, rel, buf, len, offset, out_n);
+    return ramfs_read(norm, buf, len, offset, out_n);
+}
+
+int vfs_mkdir_path(const char *path)
+{
+    char norm[VFS_PATH_MAX];
+    if (normalize_path(path, norm, sizeof(norm)) != 0)
+        return -EINVAL;
+    const char *rel = 0;
+    struct vfs_superblock *sb = vfs_lookup_mount(norm, &rel);
+    if (sb && sb->i_ops && sb->i_ops->mkdir)
+        return sb->i_ops->mkdir(sb, rel);
+    return ramfs_mkdir(norm);
+}
+
+int vfs_unlink_path(const char *path)
+{
+    char norm[VFS_PATH_MAX];
+    if (normalize_path(path, norm, sizeof(norm)) != 0)
+        return -EINVAL;
+    const char *rel = 0;
+    struct vfs_superblock *sb = vfs_lookup_mount(norm, &rel);
+    if (sb && sb->i_ops && sb->i_ops->unlink)
+        return sb->i_ops->unlink(sb, rel);
+    return ramfs_unlink(norm);
+}
+
+int vfs_rmdir_path(const char *path)
+{
+    char norm[VFS_PATH_MAX];
+    if (normalize_path(path, norm, sizeof(norm)) != 0)
+        return -EINVAL;
+    const char *rel = 0;
+    struct vfs_superblock *sb = vfs_lookup_mount(norm, &rel);
+    if (sb && sb->i_ops && sb->i_ops->rmdir)
+        return sb->i_ops->rmdir(sb, rel);
+    return ramfs_rmdir(norm);
+}
+
+int vfs_truncate_path(const char *path)
+{
+    char norm[VFS_PATH_MAX];
+    if (normalize_path(path, norm, sizeof(norm)) != 0)
+        return -EINVAL;
+    const char *rel = 0;
+    struct vfs_superblock *sb = vfs_lookup_mount(norm, &rel);
+    if (sb && sb->i_ops && sb->i_ops->truncate)
+        return sb->i_ops->truncate(sb, rel);
+    return ramfs_truncate(norm);
+}
+
+int vfs_getdents_path(const char *path, char *buf, uint64_t len)
+{
+    if (path) {
+        char norm[VFS_PATH_MAX];
+        if (normalize_path(path, norm, sizeof(norm)) == 0) {
+            const char *rel = 0;
+            struct vfs_superblock *sb = vfs_lookup_mount(norm, &rel);
+            if (sb && sb->f_ops && sb->f_ops->readdir)
+                return sb->f_ops->readdir(sb, rel, buf, len);
+        }
+    }
+    return ramfs_getdents(buf, len);
+}
+
 int ramfs_is_dir(const char *path)
 {
     if (!path)
@@ -449,6 +706,24 @@ int ramfs_is_dir(const char *path)
         return 1;
     struct ramfs_file *f = ramfs_find_node(path);
     return f && f->is_dir;
+}
+
+int vfs_is_dir(const char *path)
+{
+    if (!path)
+        return 0;
+    if (path[0] == '/' && path[1] == '\0')
+        return 1;
+    char norm[VFS_PATH_MAX];
+    if (normalize_path(path, norm, sizeof(norm)) != 0)
+        return 0;
+    const char *rel = 0;
+    struct vfs_superblock *sb = vfs_lookup_mount(norm, &rel);
+    if (sb && sb->i_ops && sb->i_ops->stat) {
+        struct onyx_stat st;
+        return sb->i_ops->stat(sb, rel, &st) == 0 && st.type == ONYX_STAT_DIR;
+    }
+    return ramfs_is_dir(norm);
 }
 
 static int resolve_once(const char *cwd, const char *input,

@@ -108,6 +108,26 @@ int main(int argc, char **argv, char **envp)
     }
     puts("ring3: phase1.2 pipe/dup2/chdir/fork ok\n");
 
+    struct onyx_stat dst;
+    if (stat("/disk", &dst) == 0) {
+        long dfd = open("/disk/PERSIST.TXT", O_RDONLY);
+        if (dfd >= 0) {
+            char dbuf[32];
+            long dn = read(dfd, dbuf, sizeof(dbuf) - 1);
+            dbuf[dn > 0 ? dn : 0] = '\0';
+            close(dfd);
+            if (dn == 14 && strcmp(dbuf, "onyx-persisted") == 0)
+                puts("ring3: disk persistence ok\n");
+        } else {
+            dfd = open("/disk/PERSIST.TXT", O_CREAT | O_WRONLY);
+            if (dfd >= 0) {
+                write(dfd, "onyx-persisted", 14);
+                close(dfd);
+                puts("ring3: disk wrote PERSIST.TXT\n");
+            }
+        }
+    }
+
     puts("ring3: init exiting with status 42\n");
     return 42;
 }

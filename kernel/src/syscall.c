@@ -150,7 +150,7 @@ static int64_t sys_write(uint64_t fd, uint64_t buf, uint64_t len)
         uint64_t chunk = remaining < PAGE_SIZE_4K ? remaining : PAGE_SIZE_4K;
         if (user_copy_from_user(kbuf, src, chunk) != 0)
             return -EFAULT;
-        int rc = ramfs_write(file->path, kbuf, chunk, offset);
+        int rc = vfs_write_file(file->path, kbuf, chunk, offset);
         if (rc != 0)
             return (int64_t)rc;
         offset += chunk;
@@ -179,13 +179,13 @@ static int64_t sys_open(uint64_t path_va, uint64_t flags)
     if (!file) {
         if (!(flags & O_CREAT))
             return -ENOENT;
-        if (ramfs_create(path) != 0)
+        if (vfs_create_file(path) != 0)
             return -ENOSPC;
         file = vfs_find(path);
         if (!file)
             return -ENOSPC;
     }
-    if ((flags & O_TRUNC) && ramfs_truncate(path) != 0)
+    if ((flags & O_TRUNC) && vfs_truncate_path(path) != 0)
         return -EACCES; /* read-only module file cannot be truncated */
 
     struct fd_table *t = current_fd_table();
@@ -244,9 +244,25 @@ static int64_t sys_read(uint64_t fd, uint64_t buf, uint64_t len)
         return 0;
     if (user_validate(buf, (size_t)n, 1) != 0)
         return -EFAULT;
-    const uint8_t *src = (const uint8_t *)file->data + t->entries[fd].offset;
-    if (user_copy_to_user(buf, src, (size_t)n) != 0)
-        return -EFAULT;
+    if (file->data) {
+        const uint8_t *src = (const uint8_t *)file->data + t->entries[fd].offset;
+        if (user_copy_to_user(buf, src, (size_t)n) != 0)
+            return -EFAULT;
+    } else {
+        char kbuf[PAGE_SIZE_4K];
+        uint64_t off = t->entries[fd].offset;
+        uint64_t done = 0;
+        while (done < n) {
+            uint64_t chunk = (n - done) < PAGE_SIZE_4K ? (n - done) : PAGE_SIZE_4K;
+            uint64_t got = 0;
+            if (vfs_read_file(file->path, kbuf, chunk, off + done, &got) != 0 || got == 0)
+                break;
+            if (user_copy_to_user(buf + done, kbuf, (size_t)got) != 0)
+                return -EFAULT;
+            done += got;
+        }
+        n = done;
+    }
     t->entries[fd].offset += n;
     return (int64_t)n;
 }
@@ -281,7 +297,7 @@ static int64_t sys_mkdir(uint64_t path_va)
     char path[VFS_PATH_MAX];
     if (copy_and_resolve_path(path_va, path, sizeof(path)) != 0)
         return -EINVAL;
-    return ramfs_mkdir(path);
+    return vfs_mkdir_path(path);
 }
 
 static int64_t sys_unlink(uint64_t path_va)
@@ -289,7 +305,7 @@ static int64_t sys_unlink(uint64_t path_va)
     char path[VFS_PATH_MAX];
     if (copy_and_resolve_path(path_va, path, sizeof(path)) != 0)
         return -EINVAL;
-    return ramfs_unlink(path);
+    return vfs_unlink_path(path);
 }
 
 static int64_t sys_rmdir(uint64_t path_va)
@@ -297,7 +313,7 @@ static int64_t sys_rmdir(uint64_t path_va)
     char path[VFS_PATH_MAX];
     if (copy_and_resolve_path(path_va, path, sizeof(path)) != 0)
         return -EINVAL;
-    return ramfs_rmdir(path);
+    return vfs_rmdir_path(path);
 }
 
 static int64_t sys_getdents(uint64_t fd, uint64_t buf, uint64_t len)
@@ -314,7 +330,7 @@ static int64_t sys_getdents(uint64_t fd, uint64_t buf, uint64_t len)
      * given, so this cannot overflow. */
     char kbuf[PAGE_SIZE_4K];
     uint64_t read_len = len < PAGE_SIZE_4K ? len : PAGE_SIZE_4K;
-    int n = ramfs_getdents(kbuf, read_len);
+    int n = vfs_getdents_path(current_cwd(), kbuf, read_len);
     if (n < 0)
         return (int64_t)n;
     if ((uint64_t)n > len)
@@ -549,7 +565,7 @@ void syscall_dispatch(struct trap_frame *frame)
             ret = -EINVAL;
             break;
         }
-        if (!ramfs_is_dir(path)) {
+        if (!vfs_is_dir(path)) {
             ret = -ENOTDIR;
             break;
         }
