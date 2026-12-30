@@ -447,9 +447,7 @@ async def test_evaluate_expression_deref_reads_exact_bytes() -> None:
         await evaluate_expression(
             ops(("DW_OP_addr", 0x2000), ("DW_OP_deref", ())),
             registers={},
-            read_memory=lambda address, length: (_ for _ in ()).throw(
-                OSError("unreachable")
-            ),
+            read_memory=lambda address, length: (_ for _ in ()).throw(OSError("unreachable")),
         )
 
     async def short_reader(address: int, length: int) -> bytes:

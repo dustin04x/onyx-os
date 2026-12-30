@@ -308,9 +308,10 @@ verify:
 
 lint:
 	$(PYTHON) -m ruff check debugger scripts
+	$(PYTHON) -m ruff format --check debugger scripts
 
 typecheck:
-	$(PYTHON) -m mypy --explicit-package-bases debugger
+	$(PYTHON) -m mypy --strict --explicit-package-bases debugger
 
 static: lint typecheck
 	@if command -v shellcheck >/dev/null 2>&1; then \
