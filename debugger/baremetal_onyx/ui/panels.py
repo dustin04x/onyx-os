@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from rich.text import Text
 from textual.binding import Binding
 from textual.message import Message
@@ -95,42 +97,6 @@ class DisassemblyPanel(Static):
         self.update(_finish_panel(lines, snapshot))
 
 
-class CfgPanel(Static):
-    def update_snapshot(self, snapshot: UiSnapshot) -> None:
-        if snapshot.state in (DebuggerState.DISCONNECTED, DebuggerState.CONNECTING):
-            self.update("No target data")
-            return
-        if snapshot.cfg is None:
-            self.update(_no_data_message(snapshot, "CFG"))
-            return
-        if snapshot.cfg.message and not snapshot.cfg.blocks:
-            self.update(
-                _finish_panel(
-                    [
-                        Text(
-                            sanitize_text(snapshot.cfg.message),
-                            style=rich_style("error"),
-                        )
-                    ],
-                    snapshot,
-                )
-            )
-            return
-        title = sanitize_text(snapshot.cfg.function_name or "CONTROL FLOW")
-        blocks: list[Text] = [Text(title, style=rich_style("symbol"))]
-        if snapshot.cfg.message:
-            blocks.append(Text(sanitize_text(snapshot.cfg.message), style=rich_style("error")))
-        for block in snapshot.cfg.blocks:
-            style = "current-rip" if block.is_current else "address"
-            blocks.append(Text(sanitize_text(block.title), style=rich_style(style)))
-            blocks.extend(Text(sanitize_text(line)) for line in block.lines)
-            for edge in block.edges:
-                blocks.append(
-                    Text(f"  {sanitize_text(edge.label)}: {sanitize_text(edge.target_text)}")
-                )
-        self.update(_finish_panel(blocks, snapshot))
-
-
 class RegistersPanel(Static):
     def update_snapshot(self, snapshot: UiSnapshot) -> None:
         if snapshot.state in (DebuggerState.DISCONNECTED, DebuggerState.CONNECTING):
@@ -167,7 +133,7 @@ class SymbolsPanel(Static):
         Binding("enter", "activate_selection", "View", show=False),
     ]
 
-    def __init__(self, **kwargs) -> None:
+    def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._symbols: tuple[SymbolRow, ...] = ()
         self._selected = 0

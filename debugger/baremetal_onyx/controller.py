@@ -14,7 +14,6 @@ from collections.abc import Iterable
 from dataclasses import replace
 from pathlib import Path
 
-from .cfg import CFG, Edge, build_cfg_from_bytes
 from .disasm import DisasmView as RawDisasmView
 from .disasm import build_disasm_view
 from .dwarf import DwarfError, DwarfInfo
@@ -32,9 +31,6 @@ from .target import (
 )
 from .unwind import CfiUnwinder, FramePointerUnwinder
 from .view import (
-    CfgBlockView,
-    CfgEdgeView,
-    CfgView,
     DebuggerState,
     DisasmLine,
     DisasmView,
@@ -749,10 +745,6 @@ class Controller:
                     rip_address=rip,
                 )
 
-        cfg_view: CfgView | None = None
-        if rip is not None and symbols is not None:
-            cfg_view = await _build_cfg_view(target, symbols, rip)
-
         memory_view: MemoryView | None = None
         if symbols is not None:
             memory_view = await _build_memory_view(target, symbols, rsp, self._memory_request)
@@ -847,7 +839,6 @@ class Controller:
             registers=tuple(register_rows),
             registers_error=registers_error,
             disasm=disasm_view,
-            cfg=cfg_view,
             symbols=symbols_rows,
             memory=memory_view,
             watchpoints=watchpoint_rows,
@@ -983,103 +974,6 @@ def _to_disasm_view(raw_view: RawDisasmView, cursor: int, rip: int) -> DisasmVie
         cursor_address=cursor,
         rip_address=rip,
     )
-
-
-async def _build_cfg_view(target: Target, symbols: SymbolTable, rip: int) -> CfgView:
-    symbol = symbols.containing(rip)
-    if symbol is None:
-        return CfgView(
-            function_address=rip,
-            message=f"no function symbol contains RIP 0x{rip:x}; CFG unavailable",
-            complete=False,
-        )
-    try:
-        size = min(symbol.size, MAX_SYMBOL_DECODE_BYTES)
-        code = await target.read_memory(symbol.address, size)
-        raw_cfg = build_cfg_from_bytes(
-            code,
-            symbol,
-            originals=_originals_in_range(target.original_bytes, symbol.address, len(code)),
-            symbols=symbols,
-        )
-    except (TargetError, ValueError) as exc:
-        return CfgView(
-            function_name=symbol.name,
-            function_address=symbol.address,
-            message=f"cannot read function bytes for {symbol.name}: {exc}",
-            complete=False,
-        )
-    return _to_cfg_view(raw_cfg, rip, symbols)
-
-
-def _to_cfg_view(raw: CFG, rip: int, symbols: SymbolTable) -> CfgView:
-    if not raw.available:
-        return CfgView(
-            function_name=raw.function_name,
-            function_address=raw.function_address,
-            message=raw.reason or "CFG unavailable",
-            complete=False,
-        )
-    blocks: list[CfgBlockView] = []
-    for block in raw.blocks:
-        lines = [ins.text for ins in block.instructions]
-        for call in block.calls:
-            lines.append(f"; {call.text}")
-        terminator = block.terminator
-        source = terminator.mnemonic if terminator is not None else None
-        edges = tuple(
-            CfgEdgeView(
-                label=edge.label,
-                target_text=_edge_target_text(edge, symbols),
-                target_block=edge.target_block,
-                kind=edge.kind,
-                source=source if edge.kind in ("T", "F") else None,
-            )
-            for edge in block.edges
-        )
-        title = f"block {block.id}  0x{block.start:x}-0x{block.end:x}"
-        if not block.reachable:
-            title += "  (unreachable)"
-        blocks.append(
-            CfgBlockView(
-                id=block.id,
-                title=title,
-                lines=tuple(lines),
-                edges=edges,
-                is_current=block.contains(rip),
-            )
-        )
-    message = "; ".join(raw.notes) if raw.notes else None
-    return CfgView(
-        function_name=raw.function_name,
-        function_address=raw.function_address,
-        blocks=tuple(blocks),
-        message=message,
-        complete=raw.complete,
-    )
-
-
-def _edge_target_text(edge: Edge, symbols: SymbolTable) -> str:
-    if edge.target_block is not None:
-        text = f"block {edge.target_block}"
-        if edge.target_address is not None:
-            ref = symbols.resolve(edge.target_address)
-            if ref is not None:
-                text += f" ({ref.label})"
-            text += f" @ 0x{edge.target_address:x}"
-        return text
-    if edge.target_address is not None:
-        if edge.kind == "external":
-            ref = symbols.resolve(edge.target_address)
-            if ref is not None:
-                return f"{ref.label} (0x{edge.target_address:x})"
-        prefix = {
-            "external": "external",
-            "invalid": "invalid target",
-            "unknown": "unknown",
-        }.get(edge.kind, edge.kind)
-        return f"{prefix} 0x{edge.target_address:x}"
-    return edge.detail or edge.kind
 
 
 def _resolve_register_name(target: Target, name: str) -> str:

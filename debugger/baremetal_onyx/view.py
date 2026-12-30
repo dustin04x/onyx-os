@@ -46,34 +46,6 @@ class DisasmView:
 
 
 @dataclass(frozen=True)
-class CfgEdgeView:
-    label: str
-    target_text: str
-    target_block: int | None = None
-    # One of: taken, fallthrough, jump, unknown, external, invalid.
-    kind: str = "jump"
-    source: str | None = None  # optional condition text, e.g. "jne"
-
-
-@dataclass(frozen=True)
-class CfgBlockView:
-    id: int
-    title: str
-    lines: tuple[str, ...]
-    edges: tuple[CfgEdgeView, ...] = ()
-    is_current: bool = False
-
-
-@dataclass(frozen=True)
-class CfgView:
-    function_name: str | None = None
-    function_address: int | None = None
-    blocks: tuple[CfgBlockView, ...] = ()
-    message: str | None = None
-    complete: bool = True
-
-
-@dataclass(frozen=True)
 class SymbolRow:
     name: str
     address: int
@@ -207,7 +179,6 @@ class UiSnapshot:
     registers: tuple[RegisterRow, ...] = ()
     registers_error: str | None = None
     disasm: DisasmView | None = None
-    cfg: CfgView | None = None
     symbols: tuple[SymbolRow, ...] = ()
     memory: MemoryView | None = None
     watchpoints: tuple[WatchpointRow, ...] = ()

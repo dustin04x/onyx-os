@@ -15,7 +15,6 @@ from ..view import ControllerProtocol, DebuggerState, DisasmView, UiSnapshot
 from .backtrace_panel import CallStackPanel
 from .format import format_address, sanitize_text
 from .panels import (
-    CfgPanel,
     DisassemblyPanel,
     HeaderPanel,
     MemoryInput,
@@ -79,7 +78,6 @@ class OnyxApp(App[None]):
             with Vertical(id="disassembly-column"):
                 yield DisassemblyPanel(id="disassembly")
             with Vertical(id="side-column"):
-                yield CfgPanel(id="cfg")
                 yield RegistersPanel(id="registers")
                 yield VariablesPanel(id="variables")
                 yield WatchpointsPanel(id="watchpoints")
@@ -125,7 +123,6 @@ class OnyxApp(App[None]):
         status.update(Text(f"{snapshot.state.value}{suffix}  |  {detail}"))
 
         self.query_one("#disassembly", DisassemblyPanel).update_snapshot(snapshot)
-        self.query_one("#cfg", CfgPanel).update_snapshot(snapshot)
         self.query_one("#registers", RegistersPanel).update_snapshot(snapshot)
         self.query_one("#symbols", SymbolsPanel).update_snapshot(snapshot)
         self.query_one("#memory", MemoryPanel).update_snapshot(snapshot)
@@ -145,7 +142,6 @@ class OnyxApp(App[None]):
         wide.classes = "narrow" if narrow else "wide"
         ids = [
             "disassembly",
-            "cfg",
             "registers",
             "symbols",
             "memory",
@@ -300,7 +296,7 @@ class OnyxApp(App[None]):
             self.set_focus(None)
 
     async def action_next_panel(self) -> None:
-        await self.action_panel(self.active_panel % 9 + 1)
+        await self.action_panel(self.active_panel % 8 + 1)
 
     async def action_quit(self) -> None:
         await self.controller.shutdown()

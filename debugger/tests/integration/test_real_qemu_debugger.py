@@ -11,7 +11,6 @@ import time
 from pathlib import Path
 
 import pytest
-from baremetal_onyx.cfg import build_cfg_from_bytes
 from baremetal_onyx.controller import Controller
 from baremetal_onyx.dwarf import DwarfInfo
 from baremetal_onyx.symbols import SymbolTable
@@ -221,8 +220,6 @@ async def test_live_breakpoint_continue_step_rehit_remove_and_pause(
             what="breakpoint hit",
         )
         assert stopped.status == f"SIGTRAP breakpoint at 0x{test_function.address:x}"
-        assert stopped.cfg is not None
-        assert stopped.cfg.function_name == "test_function"
         assert stopped.disasm is not None
         assert stopped.disasm.rip_address == test_function.address
         current = [line for line in stopped.disasm.lines if line.is_current]
@@ -357,108 +354,8 @@ async def test_abrupt_socket_drop_does_not_wedge_qemu_stub(booted_target) -> Non
         rip = register_value(snapshot, "RIP")
         assert HIGHER_HALF_BASE <= rip < HIGHER_HALF_BASE + (1 << 30)
         assert snapshot.disasm is not None
-        assert snapshot.cfg is not None
     finally:
         await controller.shutdown()
-
-
-@pytest.mark.asyncio
-async def test_live_cfg_for_test_function_and_workload_loop_follows_rip(
-    booted_target,
-) -> None:
-    symbols = SymbolTable.from_elf(KERNEL_ELF)
-    test_function = symbols.lookup_name("test_function")
-    workload_loop = symbols.lookup_name("workload_loop")
-    assert test_function is not None and workload_loop is not None
-
-    # Derive a loop-block entry address from the ELF's real bytes, then use a
-    # breakpoint there to stop the live target inside the workload loop.
-    loop_elf_cfg = build_cfg_from_bytes(
-        elf_bytes_at(workload_loop.address, workload_loop.size),
-        workload_loop,
-        symbols=symbols,
-    )
-    assert loop_elf_cfg.available and loop_elf_cfg.complete
-    goto_blocks = [
-        block
-        for block in loop_elf_cfg.blocks
-        if any(edge.kind == "goto" for edge in block.edges)
-    ]
-    assert goto_blocks, "workload_loop ELF CFG has no goto block"
-    loop_block = goto_blocks[0]
-
-    controller = Controller(
-        str(KERNEL_ELF), booted_target.host, booted_target.port, timeout=5.0
-    )
-    await controller.connect()
-    try:
-        await controller.toggle_breakpoint(test_function.address)
-        await controller.continue_()
-        stopped = await wait_for(
-            WaitForStop(controller, rip=test_function.address),
-            what="test_function breakpoint",
-        )
-        assert stopped.cfg is not None
-        assert stopped.cfg.function_name == "test_function"
-        assert stopped.cfg.complete is True
-        assert stopped.cfg.function_address == test_function.address
-        edge_labels = {
-            edge.label
-            for block in stopped.cfg.blocks
-            for edge in block.edges
-        }
-        assert {"T", "F"} <= edge_labels
-        current_blocks = [block for block in stopped.cfg.blocks if block.is_current]
-        assert len(current_blocks) == 1
-        initial_block_id = current_blocks[0].id
-
-        # Two single-steps execute `test` then the conditional `je`, leaving the
-        # entry block; the highlighted CFG block must follow the real RIP.
-        await controller.step()
-        await controller.step()
-        stepped = controller.snapshot
-        assert stepped.cfg is not None
-        stepped_rip = register_value(stepped, "RIP")
-        current = [block for block in stepped.cfg.blocks if block.is_current]
-        assert len(current) == 1
-        assert current[0].id != initial_block_id
-        assert (
-            current[0].title is not None
-            and register_value(stepped, "RIP") == stepped_rip
-        )
-        start_hex = current[0].title.split("0x", 1)[1].split("-", 1)[0]
-        end_hex = current[0].title.split("-0x", 1)[1].split(" ", 1)[0]
-        assert int(start_hex, 16) <= stepped_rip < int(end_hex, 16)
-
-        await controller.toggle_breakpoint(test_function.address)
-        await controller.toggle_breakpoint(loop_block.start)
-        await controller.continue_()
-        loop_snapshot = await wait_for(
-            WaitForStop(controller, rip=loop_block.start),
-            what="workload_loop breakpoint",
-        )
-        assert loop_snapshot.cfg is not None
-        assert loop_snapshot.cfg.function_name == "workload_loop"
-        assert loop_snapshot.cfg.complete is True
-        assert loop_snapshot.cfg.function_address == workload_loop.address
-        loop_edges = {
-            edge.kind
-            for block in loop_snapshot.cfg.blocks
-            for edge in block.edges
-        }
-        assert "goto" in loop_edges
-        loop_current = [
-            block for block in loop_snapshot.cfg.blocks if block.is_current
-        ]
-        assert len(loop_current) == 1
-        start_hex = loop_current[0].title.split("0x", 1)[1].split("-", 1)[0]
-        end_hex = loop_current[0].title.split("-0x", 1)[1].split(" ", 1)[0]
-        assert int(start_hex, 16) <= loop_block.start < int(end_hex, 16)
-        assert any("call" in line for block in loop_snapshot.cfg.blocks for line in block.lines)
-        await controller.toggle_breakpoint(loop_block.start)
-    finally:
-        await controller.shutdown()
-
 
 @pytest.mark.asyncio
 async def test_live_memory_and_register_writes_restore_and_dwarf_variables(

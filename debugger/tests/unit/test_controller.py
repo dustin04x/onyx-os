@@ -378,22 +378,6 @@ async def test_connect_loads_symbols_and_builds_snapshot_only_from_target_reads(
         ("helper", HELPER_ADDRESS),
     ]
 
-    assert snapshot.cfg is not None
-    assert snapshot.cfg.function_name == "test_function"
-    assert snapshot.cfg.function_address == CODE_BASE
-    assert snapshot.cfg.complete is True
-    assert len(snapshot.cfg.blocks) == 3
-    assert snapshot.cfg.blocks[0].is_current
-    assert not snapshot.cfg.blocks[1].is_current
-    all_lines = [line for block in snapshot.cfg.blocks for line in block.lines]
-    assert any("call" in line and "helper" in line for line in all_lines)
-    taken = snapshot.cfg.blocks[0].edges
-    assert [edge.label for edge in taken] == ["T", "F"]
-    assert taken[0].source == "je"
-    assert taken[0].target_text == "block 2 (test_function+0xa) @ 0x100a"
-    assert taken[1].target_text == "block 1 (test_function+0x4) @ 0x1004"
-    assert taken[0].target_block == 2 and taken[1].target_block == 1
-
     assert snapshot.memory is not None
     assert snapshot.memory.base == STACK_BASE
     assert snapshot.memory.source == "raw stack memory at RSP"
@@ -647,42 +631,6 @@ async def test_select_address_and_return_to_rip_move_cursor_without_changing_rip
 
 
 @pytest.mark.asyncio
-async def test_cfg_for_function_with_external_branch_reports_resolved_target(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    target = FakeTarget()
-    target.registers = _registers(rip=EXTERNAL_CALLER)
-    controller, _, _ = connected_controller(monkeypatch, target)
-    await controller.connect()
-    snapshot = controller.snapshot
-    assert snapshot.cfg is not None
-    assert snapshot.cfg.function_name == "external_caller"
-    assert snapshot.cfg.complete is True
-    edges = snapshot.cfg.blocks[0].edges
-    assert any(
-        edge.kind == "external" and edge.target_text == "helper (0x2000)"
-        for edge in edges
-    )
-
-
-@pytest.mark.asyncio
-async def test_cfg_reports_unavailable_when_rip_has_no_symbol(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    target = FakeTarget()
-    target.registers = _registers(rip=0x1600)
-    controller, _, _ = connected_controller(monkeypatch, target)
-    await controller.connect()
-    snapshot = controller.snapshot
-    assert snapshot.cfg is not None
-    assert snapshot.cfg.complete is False
-    assert snapshot.cfg.blocks == ()
-    assert "no function symbol contains RIP" in (snapshot.cfg.message or "")
-    assert snapshot.disasm is not None
-    assert snapshot.disasm.title == "0x1600"
-
-
-@pytest.mark.asyncio
 async def test_breakpoints_in_other_functions_do_not_break_disasm_or_cfg(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -704,10 +652,6 @@ async def test_breakpoints_in_other_functions_do_not_break_disasm_or_cfg(
     assert snapshot.disasm.lines[0].address == CODE_BASE
     assert snapshot.disasm.lines[0].text == "test edi, edi"
     assert snapshot.disasm.lines[0].is_breakpoint is True
-
-    assert snapshot.cfg is not None
-    assert snapshot.cfg.complete is True
-    assert snapshot.cfg.message is None
 
 
 @pytest.mark.asyncio
@@ -755,11 +699,6 @@ async def test_disasm_and_cfg_read_failures_are_shown_not_faked(
     assert snapshot.disasm is not None
     assert snapshot.disasm.lines == ()
     assert "cannot read target memory at 0x1000" in (snapshot.disasm.message or "")
-    assert snapshot.cfg is not None
-    assert snapshot.cfg.complete is False
-    assert "cannot read function bytes for test_function" in (
-        snapshot.cfg.message or ""
-    )
     assert snapshot.memory is not None
     assert snapshot.memory.data is None
     assert "unreadable memory at 0x8000" in (snapshot.memory.error or "")
@@ -779,7 +718,6 @@ async def test_registers_unavailable_keeps_snapshot_honest(
     assert snapshot.registers == ()
     assert snapshot.registers_error == "g packet failed"
     assert snapshot.disasm is None
-    assert snapshot.cfg is None
     assert snapshot.memory is not None
     assert snapshot.memory.data is None
     assert "RSP unavailable" in (snapshot.memory.error or "")
@@ -858,7 +796,6 @@ async def test_disconnect_clears_target_and_reconnect_reattaches(
     assert snapshot.status == "disconnected"
     assert snapshot.registers == ()
     assert snapshot.disasm is None
-    assert snapshot.cfg is None
     assert snapshot.symbols == ()
     assert snapshot.memory is None
     assert snapshot.error is None

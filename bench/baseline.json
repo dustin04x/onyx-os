@@ -1,6 +1,0 @@
-{
-  "version": "0.1.0",
-  "baseline": null,
-  "notes": "Boot-time baseline placeholder; populated by scripts/bench_boot.sh"
-}
-EOF

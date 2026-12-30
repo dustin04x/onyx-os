@@ -7,9 +7,6 @@ from dataclasses import replace
 import pytest
 from baremetal_onyx.ui.app import OnyxApp
 from baremetal_onyx.view import (
-    CfgBlockView,
-    CfgEdgeView,
-    CfgView,
     DebuggerState,
     DisasmLine,
     DisasmView,
@@ -125,7 +122,6 @@ async def test_wide_layout_and_stopped_snapshot() -> None:
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         assert app.screen.query_one("#disassembly") is not None
-        assert app.screen.query_one("#cfg") is not None
         assert app.screen.query_one("#registers") is not None
         assert app.screen.query_one("#symbols") is not None
         assert app.screen.query_one("#memory") is not None
@@ -366,75 +362,6 @@ async def test_no_connect_starts_disconnected_until_reconnect_key() -> None:
 
 
 @pytest.mark.asyncio
-async def test_panels_render_cfg_edges_memory_annotations_and_error_states() -> None:
-    controller = FakeController()
-    app = OnyxApp(controller)
-    async with app.run_test(size=(140, 45)) as pilot:
-        await pilot.pause()
-        controller.publish(
-            UiSnapshot(
-                state=DebuggerState.STOPPED,
-                status="stopped",
-                registers=(),
-                registers_error="g packet failed",
-                disasm=DisasmView(
-                    lines=(),
-                    title="fn  0x10",
-                    message="requested address is misaligned",
-                    cursor_address=0x10,
-                    rip_address=0x10,
-                ),
-                cfg=CfgView(
-                    function_name="fn",
-                    function_address=0x10,
-                    blocks=(
-                        CfgBlockView(
-                            id=0,
-                            title="block 0  0x10-0x20",
-                            lines=("nop",),
-                            edges=(
-                                CfgEdgeView("T", "block 1", 1, "taken", "je"),
-                            ),
-                            is_current=True,
-                        ),
-                    ),
-                    message="note",
-                ),
-                memory=MemoryView(
-                    0x8000,
-                    "raw stack memory at RSP",
-                    data=b"\x00" * 16,
-                    annotations=((0x8000, "fn"),),
-                ),
-            )
-        )
-        await pilot.pause()
-        assert "misaligned" in app.query_one("#disassembly").render().plain
-        cfg_text = app.query_one("#cfg").render().plain
-        assert "block 0" in cfg_text and "T: block 1" in cfg_text
-        assert "g packet failed" in app.query_one("#registers").render().plain
-        memory_text = app.query_one("#memory").render().plain
-        assert "fn" in memory_text and "00008000" in memory_text
-
-        controller.publish(
-            UiSnapshot(
-                state=DebuggerState.STOPPED,
-                status="stopped",
-                cfg=CfgView(message="CFG unavailable", complete=False),
-                memory=MemoryView(
-                    0x8000,
-                    "memory",
-                    data=None,
-                    error="unreadable memory at 0x8000",
-                ),
-            )
-        )
-        await pilot.pause()
-        assert "CFG unavailable" in app.query_one("#cfg").render().plain
-        assert "unreadable memory at 0x8000" in app.query_one("#memory").render().plain
-
-
-@pytest.mark.asyncio
 async def test_symbols_panel_clamps_selection_when_symbol_list_shrinks() -> None:
     controller = FakeController()
     controller.publish(navigable_snapshot())
@@ -666,12 +593,12 @@ async def test_narrow_layout_panels_six_and_seven() -> None:
     app = OnyxApp(controller)
     async with app.run_test(size=(60, 20)) as pilot:
         await pilot.pause()
-        await pilot.press("6")
+        await pilot.press("5")
         await pilot.pause()
         assert app.query_one("#variables").display is True
         assert app.query_one("#disassembly").display is False
         assert app.query_one("#watchpoints").display is False
-        await pilot.press("7")
+        await pilot.press("6")
         await pilot.pause()
         assert app.query_one("#watchpoints").display is True
         assert app.query_one("#variables").display is False
@@ -681,7 +608,7 @@ async def test_narrow_layout_panels_six_and_seven() -> None:
         assert app.query_one("#disassembly").display is True
         await app.action_next_panel()
         assert app.active_panel == 2
-        assert app.query_one("#cfg").display is True
+        assert app.query_one("#registers").display is True
 
 
 @pytest.mark.asyncio
@@ -691,9 +618,9 @@ async def test_narrow_layout_shows_source_panel() -> None:
     app = OnyxApp(controller)
     async with app.run_test(size=(60, 20)) as pilot:
         await pilot.pause()
-        await pilot.press("9")
+        await pilot.press("8")
         await pilot.pause()
-        assert app.active_panel == 9
+        assert app.active_panel == 8
         assert app.query_one("#source").display is True
         assert app.query_one("#disassembly").display is False
         assert app.query_one("#watchpoints").display is False
@@ -712,13 +639,13 @@ async def test_next_panel_cycles_through_source_and_wraps() -> None:
     async with app.run_test(size=(60, 20)) as pilot:
         await pilot.pause()
         assert app.active_panel == 1
-        # Walk through panels 1..9 via tab, then wrap back to 1.
-        for _ in range(9):
+        # Walk through panels 1..8 via tab, then wrap back to 1.
+        for _ in range(8):
             await app.action_next_panel()
             await pilot.pause()
         assert app.active_panel == 1
-        # source (panel 9) must be reachable by the cycle.
-        app.active_panel = 9
+        # source (panel 8) must be reachable by the cycle.
+        app.active_panel = 8
         app._apply_responsive_layout()
         assert app.query_one("#source").display is True
         assert app.query_one("#disassembly").display is False
@@ -732,31 +659,10 @@ async def test_narrow_layout_applies_narrow_class_and_active_side_panel() -> Non
     async with app.run_test(size=(60, 20)) as pilot:
         await pilot.pause()
         assert "narrow" in app.query_one("#wide-layout").classes
-        await pilot.press("6")
+        await pilot.press("5")
         await pilot.pause()
         assert app.query_one("#variables").display is True
         assert app.query_one("#disassembly").display is False
-
-
-@pytest.mark.asyncio
-async def test_stale_banner_on_cfg_error_branch() -> None:
-    controller = FakeController()
-    controller.publish(
-        replace(
-            navigable_snapshot(),
-            state=DebuggerState.STOPPED,
-            stale=True,
-            cfg=CfgView(function_name="test_fn", blocks=(), message="cannot build CFG"),
-        )
-    )
-    app = OnyxApp(controller)
-    async with app.run_test(size=(120, 40)) as pilot:
-        await pilot.pause()
-        await pilot.press("2")
-        await pilot.pause()
-        cfg_text = app.query_one("#cfg").render().plain
-        assert "STALE" in cfg_text
-        assert "cannot build CFG" in cfg_text
 
 
 @pytest.mark.asyncio

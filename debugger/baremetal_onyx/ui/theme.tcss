@@ -40,7 +40,7 @@ Screen {
     color: #ffffff;
 }
 
-#disassembly, #cfg, #registers, #symbols, #memory, #variables, #watchpoints, #callstack, #source {
+#disassembly, #registers, #symbols, #memory, #variables, #watchpoints, #callstack, #source {
     border: solid #303030;
     padding: 0 1;
 }
@@ -49,8 +49,7 @@ Screen {
     height: 1fr;
 }
 
-#cfg { height: 22%; }
-#registers { height: 14%; }
+#registers { height: 18%; }
 #variables { height: 15%; }
 #watchpoints { height: 9%; }
 #symbols { height: 14%; }
