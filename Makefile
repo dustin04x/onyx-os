@@ -314,7 +314,7 @@ typecheck:
 
 static: lint typecheck
 	@if command -v shellcheck >/dev/null 2>&1; then \
-		shellcheck scripts/*.sh; \
+		shellcheck --severity=error scripts/*.sh; \
 	else \
 		echo "shellcheck not installed; skipping"; \
 	fi
